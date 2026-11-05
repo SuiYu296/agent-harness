@@ -1,0 +1,149 @@
+{
+  "note": "本工程的源码是从上游 monorepo 拍平复制而来的派生副本，不含上游 git 历史。",
+  "source": {
+    "repo": "https://github.com/deepseek-ai/deepseek-harness",
+    "ref": "master",
+    "archive": "deepseek-harness-master.zip",
+    "downloadedAt": "2026-11-02",
+    "version": "0.2.2-alpha.2"
+  },
+  "transform": {
+    "tool": "build_skeleton.py",
+    "layout": "packages/<group>/<pkg>/src/*.ts -> src/<group>/<pkg>/*.ts（单层平铺，无子目录）",
+    "imports": "@deepseek-ai/dsh-* 重写为相对路径并补 .ts 扩展名；@deepseek-ai/cordis 与 @deepseek-ai/schemastery 保留为 npm 依赖",
+    "manifestInjection": "src/core/package.json 由脚本生成，供 core/llm/attribution.ts 读取版本号"
+  },
+  "runtimeDependencies": {
+    "@deepseek-ai/cordis": "^4.0.5",
+    "@deepseek-ai/schemastery": "^3.19.0",
+    "zod": "^4.4.3"
+  },
+  "modules": [
+    {
+      "target": "attachment/attachment",
+      "package": "@deepseek-ai/dsh-attachment",
+      "version": "0.2.2-alpha.2",
+      "files": 6
+    },
+    {
+      "target": "core/agent",
+      "package": "@deepseek-ai/dsh-agent",
+      "version": "0.2.2-alpha.2",
+      "files": 8
+    },
+    {
+      "target": "core/agent-loop",
+      "package": "@deepseek-ai/dsh-agent-loop",
+      "version": "0.2.2-alpha.2",
+      "files": 6
+    },
+    {
+      "target": "core/llm",
+      "package": "@deepseek-ai/dsh-llm",
+      "version": "0.2.2-alpha.2",
+      "files": 13
+    },
+    {
+      "target": "core/scope",
+      "package": "@deepseek-ai/dsh-scope",
+      "version": "0.2.2-alpha.2",
+      "files": 2
+    },
+    {
+      "target": "core/session",
+      "package": "@deepseek-ai/dsh-session",
+      "version": "0.2.2-alpha.2",
+      "files": 10
+    },
+    {
+      "target": "core/system-prompt",
+      "package": "@deepseek-ai/dsh-system-prompt",
+      "version": "0.2.2-alpha.2",
+      "files": 1
+    },
+    {
+      "target": "core/tools",
+      "package": "@deepseek-ai/dsh-tools",
+      "version": "0.2.2-alpha.2",
+      "files": 9
+    },
+    {
+      "target": "guard/timeout-policy",
+      "package": "@deepseek-ai/dsh-tool-call-timeout-policy",
+      "version": "0.2.2-alpha.2",
+      "files": 1
+    },
+    {
+      "target": "interaction/user-approval",
+      "package": "@deepseek-ai/dsh-user-approval",
+      "version": "0.2.2-alpha.2",
+      "files": 2
+    },
+    {
+      "target": "session/session-persistence",
+      "package": "@deepseek-ai/dsh-session-persistence",
+      "version": "0.2.2-alpha.2",
+      "files": 5
+    },
+    {
+      "target": "session/session-projection",
+      "package": "@deepseek-ai/dsh-session-projection",
+      "version": "0.2.2-alpha.2",
+      "files": 2
+    },
+    {
+      "target": "storage/storage",
+      "package": "@deepseek-ai/dsh-storage",
+      "version": "0.2.2-alpha.2",
+      "files": 4
+    },
+    {
+      "target": "storage/storage-domain",
+      "package": "@deepseek-ai/dsh-storage-domain",
+      "version": "0.2.2-alpha.2",
+      "files": 5
+    },
+    {
+      "target": "typert/protocol",
+      "package": "@deepseek-ai/dsh-typert-protocol",
+      "version": "0.2.2-alpha.2",
+      "files": 8
+    },
+    {
+      "target": "util/brand",
+      "package": "@deepseek-ai/dsh-brand",
+      "version": "0.2.2-alpha.2",
+      "files": 1
+    },
+    {
+      "target": "util/crypto",
+      "package": "@deepseek-ai/dsh-util-crypto",
+      "version": "0.2.2-alpha.2",
+      "files": 1
+    },
+    {
+      "target": "util/package-manifest",
+      "package": "@deepseek-ai/dsh-package-manifest",
+      "version": "0.2.2-alpha.2",
+      "files": 2
+    },
+    {
+      "target": "util/timeout",
+      "package": "@deepseek-ai/dsh-timeout",
+      "version": "0.2.2-alpha.2",
+      "files": 1
+    },
+    {
+      "target": "util/values",
+      "package": "@deepseek-ai/dsh-util-values",
+      "version": "0.2.2-alpha.2",
+      "files": 2
+    },
+    {
+      "target": "workspace/workspace",
+      "package": "@deepseek-ai/dsh-workspace",
+      "version": "0.2.2-alpha.2",
+      "files": 5
+    }
+  ]
+}

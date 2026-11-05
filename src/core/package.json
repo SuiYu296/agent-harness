@@ -1,0 +1,7 @@
+{
+  "name": "@deepseek-ai/dsh-llm",
+  "version": "0.2.2-alpha.2",
+  "type": "module",
+  "description": "Provider-neutral LLM service interface for the DeepSeek Harness",
+  "_comment": "由 build_skeleton.py 生成：core/llm/attribution.ts 通过 createRequire('../package.json') 读取版本号。"
+}
