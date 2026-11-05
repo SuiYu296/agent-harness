@@ -20,9 +20,3 @@ Zero-dependency browser-safe UUID and byte-encoding helpers
 graph LR
     f0["index.ts<br/>UUID minting that works in every…"]
 ```
-
-## 对外依赖（src 之外）
-
-| 依赖 | 说明 |
-|---|---|
-| `@deepseek-ai/dsh-util-crypto` | 本工程 `src/util/crypto` |

@@ -46,4 +46,3 @@ graph LR
 |---|---|
 | `@deepseek-ai/cordis` | npm 依赖，框架本体 |
 | `@deepseek-ai/dsh-brand` | 本工程 `src/util/brand` |
-| `@deepseek-ai/dsh-llm` | 本工程 `src/core/llm` |

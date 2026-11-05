@@ -16,7 +16,6 @@
 | `src/core/session` | 10 | `@deepseek-ai/dsh-session` | Event-sourced session store for the DeepSeek Harness |
 | `src/core/system-prompt` | 1 | `@deepseek-ai/dsh-system-prompt` | System prompt assembly registry for the DeepSeek Harness |
 | `src/core/tools` | 9 | `@deepseek-ai/dsh-tools` | Tool registry and execution pipeline for the DeepSeek Harnes |
-| `src/guard/timeout-policy` | 1 | `@deepseek-ai/dsh-tool-call-timeout-policy` | Tool-call timeout policy: a tools/execute wrapper that arms  |
 | `src/interaction/user-approval` | 2 | `@deepseek-ai/dsh-user-approval` | User-approval seam (ctx.approval) for the DeepSeek Harness:  |
 | `src/session/session-persistence` | 5 | `@deepseek-ai/dsh-session-persistence` | Abstract durable session persistence seam (ctx.sessionPersis |
 | `src/session/session-projection` | 2 | `@deepseek-ai/dsh-session-projection` | Session-projection seam: the merge-extensible projection typ |
@@ -30,7 +29,7 @@
 | `src/util/values` | 2 | `@deepseek-ai/dsh-util-values` | Duplicate-install-safe value primitives for the DeepSeek Har |
 | `src/workspace/workspace` | 5 | `@deepseek-ai/dsh-workspace` | Workspace entity registry (ctx.workspaceRegistry): durable w |
 
-共 21 个模块、94 个 TS 文件。
+共 20 个模块、93 个 TS 文件。
 
 ## 命令
 

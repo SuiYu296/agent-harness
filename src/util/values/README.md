@@ -24,9 +24,3 @@ graph LR
     f0 -->|重导出| f1
     f1 -->|值导入| f0
 ```
-
-## 对外依赖（src 之外）
-
-| 依赖 | 说明 |
-|---|---|
-| `@deepseek-ai/dsh-util-values` | 本工程 `src/util/values` |

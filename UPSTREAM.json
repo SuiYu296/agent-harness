@@ -68,12 +68,6 @@
       "files": 9
     },
     {
-      "target": "guard/timeout-policy",
-      "package": "@deepseek-ai/dsh-tool-call-timeout-policy",
-      "version": "0.2.2-alpha.2",
-      "files": 1
-    },
-    {
       "target": "interaction/user-approval",
       "package": "@deepseek-ai/dsh-user-approval",
       "version": "0.2.2-alpha.2",

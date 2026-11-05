@@ -67,6 +67,5 @@ graph LR
 | `@deepseek-ai/dsh-scope` | 本工程 `src/core/scope` |
 | `@deepseek-ai/dsh-session` | 本工程 `src/core/session` |
 | `@deepseek-ai/dsh-system-prompt` | 本工程 `src/core/system-prompt` |
-| `@deepseek-ai/dsh-tool-call-timeout-policy` | 本工程 `src/guard/timeout-policy` |
 | `@deepseek-ai/dsh-user-approval` | 本工程 `src/interaction/user-approval` |
 | `@deepseek-ai/dsh-util-values` | 本工程 `src/util/values` |
