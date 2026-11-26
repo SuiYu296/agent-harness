@@ -24,6 +24,7 @@ import { installModelSelection } from '../../core/agent/model-selection.ts'
 import { AgentLoop } from '../../core/agent-loop/index.ts'
 import { brandString } from '../../util/brand/index.ts'
 import { NativeToolExecutor } from '../../plugins/executor/index.ts'
+import { createGetTimeTool } from '../../plugins/get-time/index.ts'
 import { DeepSeekAdapter } from '../../plugins/providers/deepseek/index.ts'
 import { createWebSearchTool, hasWebSearchKey } from '../../plugins/web-search/index.ts'
 import { createWebFetchTool } from '../../plugins/web-fetch/index.ts'
@@ -50,7 +51,7 @@ const PLUGIN_MODULES: Record<string, { plugin: unknown; config?: unknown }> = {
 
 /** 同理：preset 里的工具名 → 构造函数。加工具只加一行。 */
 const TOOL_FACTORIES: Record<string, () => ToolDefinition> = {
-  get_time: () => GET_TIME_TOOL,
+  get_time: () => createGetTimeTool(),
   'web-search': () => createWebSearchTool(),
   'web-fetch': () => createWebFetchTool(),
 }
@@ -107,26 +108,6 @@ export interface Runtime {
   selectModel(model: string, provider?: string): ModelSwitchResult
   cancel(): void
   dispose(): Promise<void>
-}
-
-const GET_TIME_TOOL: ToolDefinition = {
-  name: 'get_time',
-  description: '返回当前的日期与时间（ISO 8601 字符串）',
-  parameters: { type: 'object', properties: {}, additionalProperties: false },
-  output: {
-    schema: {
-      type: 'object',
-      properties: { iso: { type: 'string' } },
-      required: ['iso'],
-      additionalProperties: false,
-    },
-    render: (_args: unknown, value: unknown) => [
-      { type: 'text', text: `当前时间是 ${String((value as { iso?: string }).iso ?? '')}` },
-    ],
-  },
-  async execute() {
-    return { iso: new Date().toISOString() }
-  },
 }
 
 export interface RuntimeOptions {
