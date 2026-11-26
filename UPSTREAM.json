@@ -5,7 +5,10 @@
     "ref": "master",
     "archive": "deepseek-harness-master.zip",
     "downloadedAt": "2026-11-02",
-    "version": "0.2.2-alpha.2"
+    "version": "0.2.2-alpha.2",
+    "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
+    "commitSource": "zip 内 archive comment（GitHub zip 自带），非人工核对",
+    "archiveStatus": "保留在 ~/work/reference/ 下；本机网络无法访问 github.com/*/archive（curl exit 56），故不以「可重新下载」为前提删除"
   },
   "transform": {
     "tool": "build_skeleton.py",
