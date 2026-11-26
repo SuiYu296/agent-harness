@@ -203,13 +203,14 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
   // 会话日志落盘，路径形如 ~/.dsh/sessions/<16hex>/<sessionId>/session.jsonl
   const traceDir = join(homedir(), '.dsh', 'sessions', randomBytes(8).toString('hex'), String(sessionId))
   const tracePath = join(traceDir, 'session.jsonl')
-  let flushedSeq = 0
+  let writtenSeq = 0
 
-  const flushTrace = (): void => {
+  /** 把这一轮新产生的事件追加进 jsonl。只管落盘，不负责显示。 */
+  const appendSessionLog = (): void => {
     const total = handle.agent.session.seq
-    if (total <= flushedSeq) return
+    if (total <= writtenSeq) return
     const lines: string[] = []
-    for (let seq = flushedSeq; seq < total; seq++) {
+    for (let seq = writtenSeq; seq < total; seq++) {
       const event = handle.agent.session.eventAt(seq as never)
       if (event === undefined) continue
       let line: string
@@ -220,7 +221,7 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
       }
       lines.push(line)
     }
-    flushedSeq = total
+    writtenSeq = total
     if (lines.length === 0) return
     try {
       mkdirSync(traceDir, { recursive: true })
@@ -324,7 +325,7 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
         throw error
       } finally {
         busy = false
-        flushTrace()
+        appendSessionLog()
       }
       return {
         ms: Date.now() - started,

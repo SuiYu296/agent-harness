@@ -8,37 +8,8 @@ import { createRuntime } from './runtime.ts'
 import type { Runtime } from './runtime.ts'
 import { createTracer, type TraceLine } from './trace.ts'
 import { createLineEditor } from './line.ts'
-
-const useColor =
-  process.env.NO_COLOR === undefined &&
-  (process.stdout.isTTY === true || process.env.FORCE_COLOR !== undefined)
-const paint = (code: string) => (text: string) => (useColor ? `\x1b[${code}m${text}\x1b[0m` : text)
-const dim = paint('2')
-const bold = paint('1')
-const cyan = paint('36')
-const green = paint('32')
-const gray = paint('37')
-const red = paint('31')
-
-// 有些伪终端会把 columns 报成 0，必须兜底，否则分隔线长度为 0
-const columns = process.stdout.columns !== undefined && process.stdout.columns > 0 ? process.stdout.columns : 80
-const RULE = cyan('─'.repeat(Math.max(40, Math.min(columns, 92))))
-
-const HELP = `
-${bold('命令')}
-  /help           显示这份说明
-  /model          查看当前模型与用法
-  /model <id>     换当前 provider 下的模型
-  /model <p>/<id> 换到另一个已注册的 provider
-  /preset         看这次装配用了哪个预设、装了什么
-  /trace          开关事件追踪（工具调用细节）
-  /reasoning      开关思考过程
-  /exit           退出
-
-${bold('输入')}
-  直接打字回车，可以连续多轮，上下文自动保留。
-  生成中按 Esc 或 Ctrl+C 中断这一轮。
-`.trim()
+import { bold, cyan, dim, gray, green, red, RULE, useColor } from './style.ts'
+import { HELP, modelView, presetView } from './views.ts'
 
 /** 从命令行取 --preset xxx 或 --preset=xxx；没给就交给 runtime 去读 DSH_PRESET */
 function parsePresetArg(argv: readonly string[]): string | undefined {
@@ -155,7 +126,7 @@ async function main(): Promise<void> {
   const runtime = await createRuntime(
     {
       onText: (text) => {
-        flushTrace()
+        drainTrace()
         openReply()
         lineBuffer += text
         drainLines()
@@ -216,7 +187,7 @@ async function main(): Promise<void> {
   }
 
   /** 事件一落库就吐出来，不等整轮结束——这样才看得到调用过程 */
-  const flushTrace = (): void => {
+  const drainTrace = (): void => {
     const items = tracer.drain()
     if (items.length === 0) return
     if (!showTrace) {
@@ -239,7 +210,7 @@ async function main(): Promise<void> {
   // tool/result 不经过流式回调，只能靠定时扫会话事件把耗时补上；
   // busy 时才扫，空闲时不去碰事件游标。
   const ticker = setInterval(() => {
-    if (runtime.busy) flushTrace()
+    if (runtime.busy) drainTrace()
   }, 120)
 
   const finish = async (code: number): Promise<void> => {
@@ -303,20 +274,7 @@ async function main(): Promise<void> {
       if (text === '/model' || text.startsWith('/model ')) {
         const arg = text.slice(6).trim()
         if (arg === '') {
-          process.stdout.write(
-            [
-              '',
-              `  ${dim('当前')} ${cyan(`${runtime.provider}/${runtime.model}`)}`,
-              '',
-              `  ${dim('用法')}`,
-              `    /model ${dim('<模型id>')}             换当前 provider 下的模型`,
-              `    /model ${dim('<provider>/<模型id>')}  换到另一个已注册的 provider`,
-              '',
-              `  ${dim(`已注册 provider：${runtime.registeredProviders.join('、')}`)}`,
-              '',
-              '',
-            ].join('\n'),
-          )
+          process.stdout.write(modelView(runtime))
           editor.prompt()
           return
         }
@@ -339,25 +297,7 @@ async function main(): Promise<void> {
         return
       }
       if (text === '/preset') {
-        const plugins = runtime.pluginIds.map((id, index) => `    ${dim(`${index + 1}.`)} ${id}`).join('\n')
-        const tools = runtime.toolIds.map((id) => `    ${id}`).join('\n')
-        process.stdout.write(
-          [
-            '',
-            `  ${dim('预设')} ${cyan(runtime.preset)} ${dim(`· ${runtime.presetLabel}`)}`,
-            `  ${dim(`来源 ${runtime.presetSource}`)}`,
-            '',
-            `  ${dim('插件')}`,
-            plugins,
-            '',
-            `  ${dim('工具')}`,
-            tools === '' ? `    ${dim('（无）')}` : tools,
-            '',
-            `  ${dim('换预设：DSH_PRESET=minimal ./dsh   或   ./dsh --preset minimal')}`,
-            '',
-            '',
-          ].join('\n'),
-        )
+        process.stdout.write(presetView(runtime))
         editor.prompt()
         return
       }
@@ -376,7 +316,7 @@ async function main(): Promise<void> {
 
       try {
         const report = await runtime.send(text)
-        flushTrace()
+        drainTrace()
         atTraceLine = false
         const parts = [`${(report.ms / 1000).toFixed(1)}s`]
         if (report.chars > 0) parts.push(`${report.chars} 字`)
