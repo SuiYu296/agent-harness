@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# dsh —— 启动命令行对话
+#
+# 用法：
+#   ./dsh                      编译过就直接进对话（用 presets.yml 里的 default）
+#   ./dsh --preset minimal     换一套装配
+#   ./dsh --build              先重新编译再进
+#
+# 需要 node 在 PATH 里（nvm 装在 ~/.nvm，登录 shell 直接可用）。
+set -euo pipefail
+cd "$(dirname "$0")"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "找不到 node。请用登录 shell 启动：bash -lc './dsh'" >&2
+  exit 1
+fi
+
+if [ "${1:-}" = "--build" ]; then
+  npm run build
+  shift
+fi
+
+if [ ! -f dist/app/tui/index.js ]; then
+  echo "首次运行，正在编译（约 7 秒）…"
+  npm run build
+fi
+
+exec node dist/app/tui/index.js "$@"

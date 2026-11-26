@@ -1,0 +1,36 @@
+/**
+ * web-fetch 的公共词汇。
+ *
+ * 和 web-search 一样，这里的形状是「模型用得上的」而不是「服务器返回的」：
+ * 不发 header、不发 status、不发原始 HTML —— 模型要的是标题和正文。
+ */
+
+/** 一次抓取的规范输出。 */
+export interface FetchPayload {
+  /** 跟随重定向后的最终地址（可能和入参不同，比如 http→https） */
+  url: string
+  /** <title> 或 og:title，取不到就是空串 */
+  title: string
+  /** 正文纯文本，已去掉标签、脚本、样式，按空行分段 */
+  text: string
+  /** 是否因为 max_chars 被截断 */
+  truncated: boolean
+  /** 原始响应的 content-type，便于判断「这是不是网页」 */
+  contentType: string
+}
+
+/** 装配时可覆盖的默认值。 */
+export interface WebFetchConfig {
+  /** 单次抓取超时，默认 15 秒。网页比 API 慢，但也不该等太久 */
+  timeoutMs?: number
+  /** 模型没写 max_chars 时的默认截断长度 */
+  defaultMaxChars?: number
+  /** 有的站点会拦默认 UA，允许装配时换一个 */
+  userAgent?: string
+}
+
+/** 一次抓取的入参（url 已由工具层校验过格式）。 */
+export interface FetchRequest {
+  url: string
+  maxChars?: number
+}

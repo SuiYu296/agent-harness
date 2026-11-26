@@ -57,4 +57,132 @@ npm start            # 运行 dist/main.js 自检
 - 依赖闭包按实际 import 自动展开，因此额外带入了 `typert`、`storage`、`workspace`、
   `attachment`、`interaction`、`guard`、`util` 等支撑模块。
 
+## 启动对话
+
+```bash
+./dsh              # 已编译就直接进对话
+./dsh --build      # 先重新编译（约 7 秒）
+```
+
+`dist/` 不存在时脚本会自动编译。需要 node 在 PATH 里（nvm 装在 `~/.nvm`，登录 shell 直接可用）。
+
+### 配置
+
+真实 key 只放在 `~/.dsh/.env`（项目目录之外，权限 600）：
+
+```bash
+# ~/.dsh/.env
+DEEPSEEK_API_KEY=sk-...
+TAVILY_API_KEY=tvly-...   # 不填就只少了 web_search 工具，其余照常
+```
+
+变量名单见项目根 `.env.example`。baseUrl 的默认值写在 `src/app/config.ts`，一般不用设。
+
+有没有生效不用猜：启动横幅的「工具」一行会直接标出来——
+`get_time · web_search` 表示已接入，`web_search（缺 TAVILY_API_KEY，未启用）` 表示这个工具没注册，
+模型根本看不到它。
+
+### 对话命令
+
+| 命令 | 作用 |
+|---|---|
+| `/help` | 命令列表 |
+| `/model` | 查看当前模型和已注册的 provider |
+| `/model <id>` | 换当前 provider 下的模型，下一轮生效 |
+| `/model <provider>/<id>` | 换到另一个已注册的 provider |
+| `/trace` | 开关事件追踪，工具调用细节打到 stderr |
+| `/reasoning` | 开关模型思考过程 |
+| `/exit` | 退出 |
+| Esc / Ctrl+C | 中断当前这一轮；空闲时 Ctrl+C 退出 |
+
+直接打字回车即可，多轮上下文自动保留。
+
+### 换模型的两条路
+
+**启动时定**：改 `~/.dsh/.env` 的 `DEEPSEEK_MODEL`，或改 `config.ts` 里路由的默认值。
+影响下一次启动。
+
+**运行中换**：在对话框里 `/model <id>`。它调用 core 的 `agent.model.select()`，
+往会话追加一条 `model/selection` 事件；记录的选择优先于启动时的 `agentOptions`，
+所以同一会话里切过去再切回来都保留上下文。
+
+切换只会在**已 `registerAdapter` 的 provider** 之间生效。core 不校验模型名是否存在，
+写错了要等下一次请求才由服务端拒绝——那时会看到
+`provider deepseek 返回 400（模型名可能不存在…）`。
+
+### 自己写的部分
+
+| 文件 | 作用 |
+|---|---|
+| `src/app/tui/index.ts` | 终端交互：读行、流式输出、状态行、按键中断 |
+| `src/app/tui/line.ts` | 自己写的单行编辑器：raw 模式读键、按显示宽度摆光标、忙时吞键 |
+| `src/app/tui/runtime.ts` | 装配 core 六服务 + adapter + 工具，产出可对话的 agent |
+| `src/app/tui/prompt.ts` | 追加给模型的行为规矩 |
+| `src/app/tui/trace.ts` | 把会话事件缩成一行人话 |
+| `src/app/config.ts` | 配置单一入口，缺 key 直接抛错 |
+| `src/app/preset.ts` | 读 `presets.yml`，解析与校验装配清单 |
+| `presets.yml` | 声明式装配：插件、工具、提示段 |
+| `src/plugins/web-search/` | Tavily 搜索工具：`schema.ts` 模型契约、`client.ts` 网络层、`index.ts` 装配 |
+| `src/plugins/web-fetch/` | 抓网页正文：`extract.ts` HTML 清洗、`client.ts` 抓取与内容类型判断 |
+| `src/plugins/executor/` | 工具执行壳，内调 core 的 batch 管线 |
+| `src/plugins/providers/deepseek/` | Anthropic 协议适配：`messages.ts` 请求、`sse.ts` 响应、`failure.ts` 错误映射 |
+| `src/plugins/utils/` | 插件层共用：文本压缩与截断、超时合并、失败响应体读取 |
+
+`src/plugins/` 的目录约定见 `src/plugins/README.md`：一个插件一个目录，出口只有 `index.ts`，
+契约（模型看得见）与网络（URL、超时、状态码）分文件。
+
+## 装配：presets.yml
+
+`runtime.ts` 不再写死"装哪几个插件"。装配清单来自项目根的 `presets.yml`：
+
+```yaml
+default: standard
+
+presets:
+  standard:
+    label: 完整能力（时间 + 搜索 + 行为提示）
+    plugins:
+      - session-projections
+      - system-prompt
+      - tool-registry
+      - llm-runtime
+      - session-store
+      - agents
+      - agent-loop
+    tools:
+      - get_time
+      - web_search
+    prompt: full
+```
+
+| 字段 | 作用 |
+|---|---|
+| `plugins` | 依次 `ctx.plugin()` 的插件 id，顺序即装配顺序 |
+| `tools` | 注册哪些工具；`web_search` 没 key 时自动跳过 |
+| `prompt` | `full` 追加行为提示段，`off` 只用 core 自带身份段 |
+
+自带三个预设：
+
+| 预设 | 工具 | 用途 |
+|---|---|---|
+| `standard`（默认） | `get_time` + `web_search` | 正常对话 |
+| `minimal` | `get_time` | 验证"工具由配置决定" |
+| `search` | `web_search` | 单独验证检索链路 |
+
+切换方式，优先级从高到低：
+
+```bash
+./dsh --preset minimal     # 命令行最高
+DSH_PRESET=minimal ./dsh   # 环境变量次之
+./dsh                      # 都用 presets.yml 里的 default
+```
+
+进对话后 `/preset` 能看到这次实际装了什么。名字写错不会装到一半才炸：
+
+```
+启动失败：没有名为 nosuch 的 preset（现有：standard、minimal、search）
+```
+
+分层是这样的：`preset.ts` 只认字符串，不知道插件是什么；`runtime.ts` 的 `PLUGIN_MODULES` / `TOOL_FACTORIES` 是唯一把字符串变成构造函数的地方。加插件加一行映射，加工具加一行工厂，然后在 yml 里引用即可。
+
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

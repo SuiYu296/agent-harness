@@ -1,0 +1,52 @@
+# presets.yml —— 声明式装配
+#
+# 一个 preset = 装哪些插件 + 注册哪些工具 + 加不加行为提示。
+# 启动时按 --preset 或 DSH_PRESET 选一个，都没给就用 default。
+# 改这个文件不需要动 runtime.ts。
+
+default: standard
+
+presets:
+  standard:
+    label: 完整能力（时间 + 搜索 + 行为提示）
+    plugins:
+      - session-projections
+      - system-prompt
+      - tool-registry
+      - llm-runtime
+      - session-store
+      - agents
+      - agent-loop
+    tools:
+      - get_time
+      - web-search
+      - web-fetch
+    prompt: full
+
+  minimal:
+    label: 最小可运行（只有时间工具，无搜索）
+    plugins:
+      - session-projections
+      - system-prompt
+      - tool-registry
+      - llm-runtime
+      - session-store
+      - agents
+      - agent-loop
+    tools:
+      - get_time
+    prompt: full
+
+  search:
+    label: 只带搜索（单独验证检索链路）
+    plugins:
+      - session-projections
+      - system-prompt
+      - tool-registry
+      - llm-runtime
+      - session-store
+      - agents
+      - agent-loop
+    tools:
+      - web-search
+    prompt: full
