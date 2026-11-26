@@ -8,7 +8,7 @@
  *   - 跟随重定向，并把最终 URL 回给模型（短链、http→https 很常见）；
  *   - 非文本内容不硬解析，直接报「这是什么类型」，让模型换一个地址。
  */
-import { failureText, isTimeout, withTimeout } from '../utils/index.ts'
+import { failureText, sendRequest } from '../utils/index.ts'
 import { TOOL_NAME } from './schema.ts'
 import { extractHtml, extractPlain } from './extract.ts'
 import type { FetchPayload, FetchRequest, WebFetchConfig } from './types.ts'
@@ -67,11 +67,10 @@ export async function fetchPage(
   const target = parseUrl(request.url)
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const maxChars = request.maxChars ?? config.defaultMaxChars ?? DEFAULT_MAX_CHARS
-  const combined = withTimeout(signal, timeoutMs)
 
-  let response: Response
-  try {
-    response = await fetch(target, {
+  const response = await sendRequest(
+    target,
+    {
       method: 'GET',
       redirect: 'follow',
       headers: {
@@ -79,13 +78,17 @@ export async function fetchPage(
         'accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
         'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
       },
-      signal: combined,
-    })
-  } catch (error) {
-    if (isTimeout(combined)) throw new Error(`${TOOL_NAME} 超时（${timeoutMs}ms）：${target.href}`)
-    if (combined.aborted) throw new Error(`${TOOL_NAME} 被取消`)
-    throw new Error(`${TOOL_NAME} 连不上：${error instanceof Error ? error.message : String(error)}`)
-  }
+    },
+    {
+      timeoutMs,
+      signal,
+      messages: {
+        timeout: (ms) => `${TOOL_NAME} 超时（${ms}ms）：${target.href}`,
+        canceled: () => `${TOOL_NAME} 被取消`,
+        network: (error) => `${TOOL_NAME} 连不上：${error instanceof Error ? error.message : String(error)}`,
+      },
+    },
+  )
 
   if (!response.ok) {
     const detail = await failureText(response)

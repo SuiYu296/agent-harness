@@ -3,9 +3,11 @@
  *
  * 所有「失败怎么说人话」的判断都收在这里：401 是 key 不对、429 是配额、
  * 超时要说清多少毫秒。上层拿到的是已经分类过的错误，不需要再看状态码。
+ *
+ * 超时/取消/连不上这三类由 utils 的 sendRequest 统一收口，这里只提供文案。
  */
 import { env, required } from '../../app/config.ts'
-import { failureText, isTimeout, squash, withTimeout } from '../utils/index.ts'
+import { failureText, sendRequest, squash } from '../utils/index.ts'
 import { TOOL_NAME } from './schema.ts'
 import type { SearchHit, SearchPayload, SearchRequest, WebSearchConfig } from './types.ts'
 
@@ -59,11 +61,10 @@ export async function searchTavily(
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const maxResults = request.maxResults ?? config.defaultMaxResults ?? DEFAULT_MAX_RESULTS
   const apiKey = config.apiKey ?? required('TAVILY_API_KEY')
-  const combined = withTimeout(signal, timeoutMs)
 
-  let response: Response
-  try {
-    response = await fetch(ENDPOINT, {
+  const response = await sendRequest(
+    ENDPOINT,
+    {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -76,13 +77,16 @@ export async function searchTavily(
         include_answer: true,
         topic: 'general',
       }),
-      signal: combined,
-    })
-  } catch (error) {
-    if (isTimeout(combined)) throw new Error(`${TOOL_NAME} 超时（${timeoutMs}ms），换个短一点的查询或稍后再试`)
-    if (combined.aborted) throw new Error(`${TOOL_NAME} 被取消`)
-    throw error
-  }
+    },
+    {
+      timeoutMs,
+      signal,
+      messages: {
+        timeout: (ms) => `${TOOL_NAME} 超时（${ms}ms），换个短一点的查询或稍后再试`,
+        canceled: () => `${TOOL_NAME} 被取消`,
+      },
+    },
+  )
 
   if (!response.ok) {
     const detail = await failureText(response)
