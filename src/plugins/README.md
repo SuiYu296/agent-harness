@@ -17,6 +17,9 @@ plugins/
     schema.ts           模型看到的契约：名字、说明、参数/输出 schema、结果渲染
     client.ts           网络层：拼请求、超时、状态码分类
     types.ts            公共词汇（SearchHit / SearchPayload / 配置）
+  get-time/             当前时间（无网络、无 key，进预设即注册）
+    index.ts            装配成 ToolDefinition
+    schema.ts           模型契约：名字、说明、空参数、输出渲染
   web-fetch/            抓网页正文（无 key，进预设即注册）
     index.ts            装配成 ToolDefinition
     schema.ts           模型契约：名字、说明、参数/输出 schema、结果渲染
@@ -25,6 +28,8 @@ plugins/
     types.ts            公共词汇（FetchPayload / 配置）
   executor/             工具执行器（core 管线的壳）
   utils/                跨插件共用的纯函数，不放业务逻辑
+    http.ts             统一请求壳 sendRequest：超时/取消/连不上分三类抛
+    text.ts             压缩空白、按行截断
 ```
 
 ## 三条约定
@@ -36,13 +41,18 @@ plugins/
    `client.ts` 是网络部分（URL、超时、状态码）。调提示词不动请求代码，换供应商不动
    schema —— 这也是为什么 `web-search` 的 `SearchHit` 故意不等于 Tavily 的字段。
 
-3. **跨插件的东西只放 utils**：压缩空白、截断、超时合并、失败响应体读取。工具自己
-   不做重试与缓存，那是装配层的策略。
+3. **跨插件的东西只放 utils**：压缩空白、截断、超时合并、失败响应体读取，以及
+   `sendRequest()` 这个统一请求壳（超时 / 取消 / 连不上三类分清楚再抛，文案由插件给）。
+   状态码的解释留在各插件里——401 对搜索是 key 不对、对抓取是被站点拒绝，不能统一。
+   工具自己不做重试与缓存，那是装配层的策略。
+
+4. **插件不读环境变量**：要 key 的工具在签名上收 `config`（如 `createWebSearchTool({ apiKey })`），
+   由 `app/tui/runtime.ts` 从 `app/config.ts` 读好后传进来。这样 `plugins/` 不依赖 `app/`。
 
 ## 加一个工具要动哪里
 
-1. 建 `plugins/<name>/{index,schema,client,types}.ts`；
-2. 在 `app/tui/runtime.ts` 的 `TOOL_FACTORIES` 里加一行；
+1. 建 `plugins/<name>/{index,schema,client,types}.ts`（不联网的工具不需要 client/types）；
+2. 在 `app/tui/runtime.ts` 的 `createToolFactories()` 里加一行；
 3. 在 `presets.yml` 对应预设的 `tools:` 里写上名字。
 
 只有第 2 步碰装配代码，其余都是新文件。

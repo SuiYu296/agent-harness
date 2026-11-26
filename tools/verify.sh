@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 实验三验收脚本：一次跑完，输出可直接截图。
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
 echo "=================================================="
 echo " 实验三：DeepSeek Harness core 最小实现 —— 验收"

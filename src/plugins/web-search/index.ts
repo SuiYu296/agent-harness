@@ -4,7 +4,7 @@
  * 只做装配：把 schema（模型看的）和 client（网络看的）拼成一个 ToolDefinition，
  * 外加一个「key 在不在」的自检。这里不出现 URL、不出现状态码、不出现提示词。
  *
- * 装配层（runtime.ts 的 TOOL_FACTORIES）只从本文件引入，不碰内部文件名——
+ * 装配层（runtime.ts 的 createToolFactories）只从本文件引入，不碰内部文件名——
  * 以后把 client 拆成 client/ 目录，上层一行都不用改。
  */
 import type { ToolDefinition } from '../../core/tools/contracts.ts'

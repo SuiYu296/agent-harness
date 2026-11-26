@@ -29,25 +29,30 @@
 | `src/util/values` | 2 | `@deepseek-ai/dsh-util-values` | Duplicate-install-safe value primitives for the DeepSeek Har |
 | `src/workspace/workspace` | 5 | `@deepseek-ai/dsh-workspace` | Workspace entity registry (ctx.workspaceRegistry): durable w |
 
-共 20 个模块、93 个 TS 文件。
+上游共 20 个模块、93 个 TS 文件。再加上自己写的 `src/app/`（9 个）、`src/plugins/`（22 个）
+与自检入口 `src/main.ts`，当前 `src/` 下共 125 个 TS 文件。
 
 ## 命令
 
 ```sh
 npm install          # 安装 cordis / schemastery / zod
 npm run check        # tsc --noEmit，只做类型检查
-npm run build        # 编译到 dist/
-npm start            # 运行 dist/main.js 自检
+npm run build        # 先清 dist/ 再编译
+npm start            # 运行 TUI（dist/app/tui/index.js）
+npm run selfcheck    # 运行 dist/main.js 骨架自检
 ```
 
 `src/main.ts` 是自检入口：会 import 七个 core 模块并创建一个 Cordis `Context`，
-用来证明「相对路径能解析、ESM 能加载、框架本体可用」三件事。
+用来证明「相对路径能解析、ESM 能加载、框架本体可用」三件事。它不参与对话，
+真正的入口是 `src/app/tui/index.ts`。
 
 ## 与上游的关系
 
 - 溯源信息见 [`UPSTREAM.json`](UPSTREAM.json)：每个目标目录对应哪个上游包、什么版本。
 - 本仓库**不含上游 git 历史**（源码来自 zip 快照），升级只能整包替换，不能 `git pull`。
-- 源码本身未改动，唯一的例外是所有 `@deepseek-ai/dsh-*` 导入被重写为相对路径。
+- 上游源码本身未改动，唯一的例外是所有 `@deepseek-ai/dsh-*` 导入被重写为相对路径。
+- 自己写的东西只在 `src/app/`（终端与装配）、`src/plugins/`（工具与 provider）和 `src/main.ts`，
+  不碰 `src/core/`、`src/session/`、`src/storage/` 等上游目录——这样上游重建时不会冲突。
 
 ## 已知差异
 
@@ -73,14 +78,14 @@ npm start            # 运行 dist/main.js 自检
 ```bash
 # ~/.dsh/.env
 DEEPSEEK_API_KEY=sk-...
-TAVILY_API_KEY=tvly-...   # 不填就只少了 web_search 工具，其余照常
+TAVILY_API_KEY=tvly-...   # 不填就只少了 web-search 工具，其余照常
 ```
 
 变量名单见项目根 `.env.example`。baseUrl 的默认值写在 `src/app/config.ts`，一般不用设。
 
 有没有生效不用猜：启动横幅的「工具」一行会直接标出来——
-`get_time · web_search` 表示已接入，`web_search（缺 TAVILY_API_KEY，未启用）` 表示这个工具没注册，
-模型根本看不到它。
+`get_time · web-search · web-fetch` 表示三个都接了；`（缺 TAVILY_API_KEY，搜索未注册）`
+表示搜索没注册，模型根本看不到它。
 
 ### 对话命令
 
@@ -90,7 +95,7 @@ TAVILY_API_KEY=tvly-...   # 不填就只少了 web_search 工具，其余照常
 | `/model` | 查看当前模型和已注册的 provider |
 | `/model <id>` | 换当前 provider 下的模型，下一轮生效 |
 | `/model <provider>/<id>` | 换到另一个已注册的 provider |
-| `/trace` | 开关事件追踪，工具调用细节打到 stderr |
+| `/trace` | 开关事件追踪：工具名、参数、耗时、抓到的页面来源，画在正文之前 |
 | `/reasoning` | 开关模型思考过程 |
 | `/exit` | 退出 |
 | Esc / Ctrl+C | 中断当前这一轮；空闲时 Ctrl+C 退出 |
@@ -114,22 +119,35 @@ TAVILY_API_KEY=tvly-...   # 不填就只少了 web_search 工具，其余照常
 
 | 文件 | 作用 |
 |---|---|
-| `src/app/tui/index.ts` | 终端交互：读行、流式输出、状态行、按键中断 |
+| `src/app/tui/index.ts` | 终端交互：读一行、流式输出、状态栏、按键中断 |
 | `src/app/tui/line.ts` | 自己写的单行编辑器：raw 模式读键、按显示宽度摆光标、忙时吞键 |
+| `src/app/tui/style.ts` | 配色与分隔线：`dim`/`cyan`/`green`/`gray`/`red`，以及 `NO_COLOR` 判断 |
+| `src/app/tui/views.ts` | 命令的整段输出：`/help`、`/model`、`/preset` |
 | `src/app/tui/runtime.ts` | 装配 core 六服务 + adapter + 工具，产出可对话的 agent |
 | `src/app/tui/prompt.ts` | 追加给模型的行为规矩 |
-| `src/app/tui/trace.ts` | 把会话事件缩成一行人话 |
-| `src/app/config.ts` | 配置单一入口，缺 key 直接抛错 |
+| `src/app/tui/trace.ts` | 把会话事件缩成一行人话（名字、参数、耗时、来源） |
+| `src/app/config.ts` | 配置单一入口，唯一读 `process.env` 与 `.env` 的地方 |
 | `src/app/preset.ts` | 读 `presets.yml`，解析与校验装配清单 |
 | `presets.yml` | 声明式装配：插件、工具、提示段 |
+| `src/plugins/get-time/` | 时间工具：无网络、无 key，只有 `schema.ts` 与 `index.ts` |
 | `src/plugins/web-search/` | Tavily 搜索工具：`schema.ts` 模型契约、`client.ts` 网络层、`index.ts` 装配 |
 | `src/plugins/web-fetch/` | 抓网页正文：`extract.ts` HTML 清洗、`client.ts` 抓取与内容类型判断 |
-| `src/plugins/executor/` | 工具执行壳，内调 core 的 batch 管线 |
+| `src/plugins/executor/` | 工具执行壳，内调 core 的 batch 管线（不是工具） |
 | `src/plugins/providers/deepseek/` | Anthropic 协议适配：`messages.ts` 请求、`sse.ts` 响应、`failure.ts` 错误映射 |
-| `src/plugins/utils/` | 插件层共用：文本压缩与截断、超时合并、失败响应体读取 |
+| `src/plugins/utils/` | 插件层共用：文本压缩与截断、超时合并、统一请求壳 `sendRequest` |
 
 `src/plugins/` 的目录约定见 `src/plugins/README.md`：一个插件一个目录，出口只有 `index.ts`，
 契约（模型看得见）与网络（URL、超时、状态码）分文件。
+
+依赖方向是单向的：
+
+```
+app/tui  ──→  plugins  ──→  core
+    └───────────→  core
+```
+
+`plugins` 不 import `app`：搜索要的 key 由 `runtime.ts` 从 `app/config.ts` 读好后传进
+`createWebSearchTool({ apiKey })`。任何一个工具都能脱离这个 TUI 单独装到别处。
 
 ## 装配：presets.yml
 
@@ -151,23 +169,24 @@ presets:
       - agent-loop
     tools:
       - get_time
-      - web_search
+      - web-search
+      - web-fetch
     prompt: full
 ```
 
 | 字段 | 作用 |
 |---|---|
 | `plugins` | 依次 `ctx.plugin()` 的插件 id，顺序即装配顺序 |
-| `tools` | 注册哪些工具；`web_search` 没 key 时自动跳过 |
+| `tools` | 注册哪些工具；`web-search` 没 key 时自动跳过，`web-fetch` 无 key 直接注册 |
 | `prompt` | `full` 追加行为提示段，`off` 只用 core 自带身份段 |
 
 自带三个预设：
 
 | 预设 | 工具 | 用途 |
 |---|---|---|
-| `standard`（默认） | `get_time` + `web_search` | 正常对话 |
+| `standard`（默认） | `get_time` + `web-search` + `web-fetch` | 正常对话 |
 | `minimal` | `get_time` | 验证"工具由配置决定" |
-| `search` | `web_search` | 单独验证检索链路 |
+| `search` | `web-search` | 单独验证检索链路 |
 
 切换方式，优先级从高到低：
 
@@ -183,6 +202,8 @@ DSH_PRESET=minimal ./dsh   # 环境变量次之
 启动失败：没有名为 nosuch 的 preset（现有：standard、minimal、search）
 ```
 
-分层是这样的：`preset.ts` 只认字符串，不知道插件是什么；`runtime.ts` 的 `PLUGIN_MODULES` / `TOOL_FACTORIES` 是唯一把字符串变成构造函数的地方。加插件加一行映射，加工具加一行工厂，然后在 yml 里引用即可。
+分层是这样的：`preset.ts` 只认字符串，不知道插件是什么；`runtime.ts` 的 `PLUGIN_MODULES` 与
+`createToolFactories()` 是唯一把字符串变成构造函数的地方。加插件加一行映射，加工具加一行工厂，
+然后在 yml 里引用即可。
 
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

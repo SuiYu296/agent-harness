@@ -3,11 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Flattened scaffold of DeepSeek Harness core modules.",
+  "description": "Flattened DeepSeek Harness core with a minimal TUI agent.",
   "scripts": {
     "check": "tsc -p tsconfig.json --noEmit",
-    "build": "tsc -p tsconfig.json && mkdir -p dist/core && cp src/core/package.json dist/core/package.json",
-    "start": "node dist/main.js"
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && mkdir -p dist/core && cp src/core/package.json dist/core/package.json",
+    "start": "node dist/app/tui/index.js",
+    "selfcheck": "node dist/main.js"
   },
   "dependencies": {
     "@deepseek-ai/cordis": "^4.0.5",

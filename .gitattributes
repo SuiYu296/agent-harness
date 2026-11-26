@@ -1,0 +1,6 @@
+# 统一用 LF。
+#
+# core/ 等上游模块从 zip 解出来就是 LF，而自写的 TUI/插件文件一度被 Windows 侧
+# 编辑器写成 CRLF——不统一的话，改一行也会让 git 把整个文件显示成「全删全加」，
+# 而且带 CRLF 的 .sh 在 Linux 上会以 `bash\r` 报错。
+* text=auto eol=lf

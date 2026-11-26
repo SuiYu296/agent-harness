@@ -5,8 +5,8 @@
  * 直接打印没法看。这里只挑工具调用，其余折叠。
  *
  * 每条工具事件保留三个信息：名字、参数、耗时，渲染成：
- *   ● web_search {"query": "...", "max_results": 5}
- *   ● web_search · 388 ms
+ *   ● web-search {"query": "...", "max_results": 5}
+ *   ● web-search · 388 ms
  */
 import type { Agent } from '../../core/agent/index.ts'
 
