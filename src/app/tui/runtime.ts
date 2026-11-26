@@ -28,7 +28,8 @@ import { createGetTimeTool } from '../../plugins/get-time/index.ts'
 import { DeepSeekAdapter } from '../../plugins/providers/deepseek/index.ts'
 import { createWebSearchTool, hasWebSearchKey } from '../../plugins/web-search/index.ts'
 import { createWebFetchTool } from '../../plugins/web-fetch/index.ts'
-import { loadRoute, optional } from '../config.ts'
+import { baseUrlOf, defaultProviderId, hasProviderKey, loadRoute, optional } from '../config.ts'
+import { PROVIDERS, findProvider } from '../models.ts'
 import { findPresetFile, pickPreset, readPresetTable } from '../preset.ts'
 import { installBehaviorPrompt } from './prompt.ts'
 
@@ -62,12 +63,6 @@ function createToolFactories(tavilyKey: string): Record<string, () => ToolDefini
     'web-fetch': () => createWebFetchTool(),
   }
 }
-
-/**
- * 已经 registerAdapter 过的名字。切模型只能在这个集合里跳——
- * core 不校验 provider 是否存在，找不到 adapter 要到下一次请求才报错。
- */
-const REGISTERED_PROVIDERS: readonly string[] = ['deepseek']
 
 export interface RuntimeHooks {
   /** 模型正文，逐字流式吐出 */
@@ -125,8 +120,6 @@ export interface RuntimeOptions {
 }
 
 export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions = {}): Promise<Runtime> {
-  const route = loadRoute('deepseek')
-
   // ① 读配置：装配清单来自文件，不来自代码
   const presetFile = options.presetFile ?? findPresetFile()
   const table = readPresetTable(presetFile)
@@ -174,10 +167,38 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
 
   const llm = ctx.get('llm')
   if (llm === undefined) throw new Error('ctx.llm 缺失')
-  llm.registerAdapter(
-    ['deepseek'],
-    new DeepSeekAdapter({ baseUrl: route.baseUrl, apiKey: route.apiKey, maxTokens: MAX_TOKENS }),
-  )
+
+  // ⑤ 提供商按需注册：表里有、env 里有 key，才建 adapter。
+  //    adapter 建好之后 baseUrl/key 就固定了，core 也不允许同名注册两次，所以用 Set 记账。
+  const registered = new Set<string>()
+
+  type EnsureResult = { ok: true; route: ReturnType<typeof loadRoute> } | { ok: false; reason: string }
+
+  const ensureProvider = (id: string): EnsureResult => {
+    const spec = findProvider(id)
+    if (spec === undefined) {
+      return {
+        ok: false,
+        reason: `没有名为 ${id} 的提供商（可用：${PROVIDERS.map((item) => item.id).join('、')}）`,
+      }
+    }
+    if (registered.has(id)) return { ok: true, route: loadRoute(id) }
+    if (!hasProviderKey(id)) return { ok: false, reason: `${spec.label} 未配置 ${spec.apiKeyEnv}` }
+    if (spec.protocol !== 'anthropic') {
+      return { ok: false, reason: `${spec.label} 的协议 ${spec.protocol} 还没有 adapter` }
+    }
+    const route = loadRoute(id)
+    llm.registerAdapter(
+      [id],
+      new DeepSeekAdapter({ baseUrl: route.baseUrl, apiKey: route.apiKey, maxTokens: MAX_TOKENS }),
+    )
+    registered.add(id)
+    return { ok: true, route }
+  }
+
+  const initial = ensureProvider(defaultProviderId())
+  if (!initial.ok) throw new Error(initial.reason)
+  const route = initial.route
 
   if (preset.prompt === 'full') installBehaviorPrompt(ctx)
 
@@ -187,7 +208,7 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
   const handle = await agents.create({
     sessionId,
     meta: { cwd: process.cwd() },
-    agentOptions: { provider: 'deepseek', model: route.model },
+    agentOptions: { provider: route.provider, model: route.model },
     setup: (agentCtx) => {
       installModelSelection(agentCtx)
     },
@@ -263,9 +284,12 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
       return handle.agent.model.current()?.model ?? route.model
     },
     get provider() {
-      return handle.agent.model.current()?.provider ?? 'deepseek'
+      return handle.agent.model.current()?.provider ?? route.provider
     },
-    baseUrl: route.baseUrl,
+    get baseUrl() {
+      const id = handle.agent.model.current()?.provider ?? route.provider
+      return baseUrlOf(id) || route.baseUrl
+    },
     hasSearch,
     declaresSearch: preset.tools.includes('web-search'),
     preset: preset.name,
@@ -273,7 +297,9 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
     pluginIds: preset.plugins,
     toolIds,
     presetSource: table.source,
-    registeredProviders: REGISTERED_PROVIDERS,
+    get registeredProviders() {
+      return Array.from(registered)
+    },
     get busy() {
       return busy
     },
@@ -284,16 +310,14 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
       if (busy) return { ok: false, reason: '正在生成，等这一轮结束再切' }
 
       const current = handle.agent.model.current()
-      const target = provider ?? current?.provider ?? 'deepseek'
-      if (!REGISTERED_PROVIDERS.includes(target)) {
-        return {
-          ok: false,
-          reason: `没有名为 ${target} 的 adapter（已注册：${REGISTERED_PROVIDERS.join('、')}）`,
-        }
-      }
+      const target = provider ?? current?.provider ?? route.provider
+      // 没注册过就现场注册：查表 → 读 env 里的 key → 建 adapter。
+      // 失败（没 key / 名字错）不改变当前选择。
+      const ensured = ensureProvider(target)
+      if (!ensured.ok) return { ok: false, reason: ensured.reason }
 
       const from = current?.model ?? route.model
-      if (from === model && target === (current?.provider ?? 'deepseek')) {
+      if (from === model && target === (current?.provider ?? route.provider)) {
         return { ok: true, from, to: model }
       }
       // 写一条 model/selection 事件；installModelSelection 会在下一步插入切换提示

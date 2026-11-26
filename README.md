@@ -29,8 +29,8 @@
 | `src/util/values` | 2 | `@deepseek-ai/dsh-util-values` | Duplicate-install-safe value primitives for the DeepSeek Har |
 | `src/workspace/workspace` | 5 | `@deepseek-ai/dsh-workspace` | Workspace entity registry (ctx.workspaceRegistry): durable w |
 
-上游共 20 个模块、93 个 TS 文件。再加上自己写的 `src/app/`（9 个）、`src/plugins/`（22 个）
-与自检入口 `src/main.ts`，当前 `src/` 下共 125 个 TS 文件。
+上游共 20 个模块、93 个 TS 文件。再加上自己写的 `src/app/`（10 个）、`src/plugins/`（22 个）
+与自检入口 `src/main.ts`，当前 `src/` 下共 126 个 TS 文件。
 
 ## 命令
 
@@ -73,28 +73,44 @@ npm run selfcheck    # 运行 dist/main.js 骨架自检
 
 ### 配置
 
-真实 key 只放在 `~/.dsh/.env`（项目目录之外，权限 600）：
+真实 key 只放在 `~/.dsh/.env`（项目目录之外，权限 600）。变量名以提供商为前缀，
+一个变量只属于一家——`/model` 里用的名字就是这个前缀：
 
 ```bash
 # ~/.dsh/.env
-DEEPSEEK_API_KEY=sk-...
-TAVILY_API_KEY=tvly-...   # 不填就只少了 web-search 工具，其余照常
+BAILIAN_API_KEY=sk-...        # /model bailian/...
+DEEPSEEK_API_KEY=             # /model deepseek/...   不填就自动跳过这家
+TAVILY_API_KEY=tvly-...       # 不填就只少了 web-search 工具，其余照常
+# DSH_PROVIDER=bailian        # 启动用哪家；不写就用第一个配了 key 的
 ```
 
-变量名单见项目根 `.env.example`。baseUrl 的默认值写在 `src/app/config.ts`，一般不用设。
+端点与默认模型都有兜底值，写在 `src/app/models.ts`——**加厂商、加同厂商的模型都只改这一个文件**：
+
+```ts
+{
+  id: 'bailian', label: '阿里百炼', protocol: 'anthropic',
+  apiKeyEnv: 'BAILIAN_API_KEY', baseUrlEnv: 'BAILIAN_BASE_URL',
+  baseUrl: 'https://dashscope.aliyuncs.com/apps/anthropic',
+  modelEnv: 'BAILIAN_MODEL', defaultModel: 'deepseek-v4.1-flash',
+}
+```
+
+变量名单见项目根 `.env.example`。**不要在 shell 里再 export 这些变量**：
+`process.env` 的优先级高于 `.env`，两处都写就会互相打架，而且登录 shell 与非登录 shell
+读到的值还不一样（前者读 `~/.profile`，后者不读）。
 
 有没有生效不用猜：启动横幅的「工具」一行会直接标出来——
 `get_time · web-search · web-fetch` 表示三个都接了；`（缺 TAVILY_API_KEY，搜索未注册）`
-表示搜索没注册，模型根本看不到它。
+表示搜索没注册，模型根本看不到它。`/model` 会列出每家提供商是「已加载」还是「未配置」。
 
 ### 对话命令
 
 | 命令 | 作用 |
 |---|---|
 | `/help` | 命令列表 |
-| `/model` | 查看当前模型和已注册的 provider |
-| `/model <id>` | 换当前 provider 下的模型，下一轮生效 |
-| `/model <provider>/<id>` | 换到另一个已注册的 provider |
+| `/model` | 查看当前提供商、端点，以及每家是否配了 key |
+| `/model <id>` | 换当前提供商下的模型，下一轮生效 |
+| `/model <provider>/<id>` | 换到另一家提供商（首次切换时现场注册 adapter） |
 | `/trace` | 开关事件追踪：工具名、参数、耗时、抓到的页面来源，画在正文之前 |
 | `/reasoning` | 开关模型思考过程 |
 | `/exit` | 退出 |
@@ -102,18 +118,22 @@ TAVILY_API_KEY=tvly-...   # 不填就只少了 web-search 工具，其余照常
 
 直接打字回车即可，多轮上下文自动保留。
 
-### 换模型的两条路
+### 换模型的三条路
 
-**启动时定**：改 `~/.dsh/.env` 的 `DEEPSEEK_MODEL`，或改 `config.ts` 里路由的默认值。
-影响下一次启动。
+**启动时定**：改 `~/.dsh/.env` 里对应提供商的 `<PROVIDER>_MODEL`（如 `BAILIAN_MODEL`），
+或改 `src/app/models.ts` 里的 `defaultModel`。影响下一次启动。
 
-**运行中换**：在对话框里 `/model <id>`。它调用 core 的 `agent.model.select()`，
-往会话追加一条 `model/selection` 事件；记录的选择优先于启动时的 `agentOptions`，
-所以同一会话里切过去再切回来都保留上下文。
+**运行中换同一家**：`/model <id>`。它调用 core 的 `agent.model.select()`，往会话追加一条
+`model/selection` 事件；记录的选择优先于启动时的 `agentOptions`，所以同一会话里切过去
+再切回来都保留上下文。
 
-切换只会在**已 `registerAdapter` 的 provider** 之间生效。core 不校验模型名是否存在，
-写错了要等下一次请求才由服务端拒绝——那时会看到
-`provider deepseek 返回 400（模型名可能不存在…）`。
+**运行中换另一家**：`/model <provider>/<id>`，例如 `/model deepseek/deepseek-chat`。
+第一次切到某家时现场建 adapter：查 `models.ts` → 读它的 `<PROVIDER>_API_KEY` → 注册。
+没配 key 会直接告诉你缺哪个变量，不会发出请求。
+
+adapter 一旦建好，baseUrl 与 key 就固定了；core 也不允许同一个 provider 注册两次，
+所以**换模型不用重启，换 key 必须重启**。core 不校验模型名是否存在，写错了要等下一次
+请求才由服务端拒绝——那时会看到 `bailian 返回 400（模型名可能不存在…）`。
 
 ### 自己写的部分
 
@@ -126,6 +146,7 @@ TAVILY_API_KEY=tvly-...   # 不填就只少了 web-search 工具，其余照常
 | `src/app/tui/runtime.ts` | 装配 core 六服务 + adapter + 工具，产出可对话的 agent |
 | `src/app/tui/prompt.ts` | 追加给模型的行为规矩 |
 | `src/app/tui/trace.ts` | 把会话事件缩成一行人话（名字、参数、耗时、来源） |
+| `src/app/models.ts` | 提供商表：名字 → 端点 → 密钥变量 → 默认模型，加厂商只改这里 |
 | `src/app/config.ts` | 配置单一入口，唯一读 `process.env` 与 `.env` 的地方 |
 | `src/app/preset.ts` | 读 `presets.yml`，解析与校验装配清单 |
 | `presets.yml` | 声明式装配：插件、工具、提示段 |

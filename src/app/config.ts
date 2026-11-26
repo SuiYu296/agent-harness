@@ -9,15 +9,19 @@
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { PROVIDERS, findProvider, type ProviderSpec } from './models.ts'
 
 /** 一条路由需要的东西 */
 export interface Route {
+  provider: string
+  label: string
   apiKey: string
   baseUrl: string
   model: string
 }
 
-export type ProviderId = 'deepseek' | 'bailian' | 'seed'
+/** 提供商名字由 models.ts 定义，这里只留别名，避免联合类型散在代码里 */
+export type ProviderId = string
 
 const ENV_FILES = [join(homedir(), '.dsh', '.env'), join(process.cwd(), '.env')]
 
@@ -70,32 +74,53 @@ export function optional(name: string, fallback: string): string {
 }
 
 /**
- * 取一条路由。
- *
- * 注意 deepseek 这条的 baseUrl 由 DEEPSEEK_BASE_URL 决定，当前 shell 把它
- * 指向百炼（见 ~/.profile / ~/.bashrc），所以这条路现在实际打的是百炼端点。
- * 换成官方端点只需要 export DEEPSEEK_BASE_URL=https://api.deepseek.com/anthropic，
- * 同时把 DEEPSEEK_API_KEY 换成官方的 key —— 两者必须成对，否则 401。
+ * 这个提供商配没配 key。空字符串算没配，不去 trim —— 值里有空格是配置错误，
+ * 应该让服务端 401，而不是悄悄按「没配」跳过。
+ */
+export function readApiKey(spec: ProviderSpec): string {
+  const value = env[spec.apiKeyEnv]
+  return value === undefined ? '' : value
+}
+
+export function hasProviderKey(id: string): boolean {
+  const spec = findProvider(id)
+  return spec !== undefined && readApiKey(spec) !== ''
+}
+
+/** 端点：变量优先，其次表里的默认值。不要求 key，随时可查。 */
+export function baseUrlOf(id: string): string {
+  const spec = findProvider(id)
+  return spec === undefined ? '' : optional(spec.baseUrlEnv, spec.baseUrl)
+}
+
+/**
+ * 启动默认用哪家：DSH_PROVIDER > 第一个配了 key 的 > 表里第一条。
+ * 只决定启动值；之后 /model 可以切到任何配了 key 的提供商。
+ */
+export function defaultProviderId(): string {
+  const declared = env.DSH_PROVIDER
+  if (declared !== undefined && declared !== '' && findProvider(declared) !== undefined) return declared
+  for (const spec of PROVIDERS) {
+    if (readApiKey(spec) !== '') return spec.id
+  }
+  const first = PROVIDERS[0]
+  return first === undefined ? '' : first.id
+}
+
+/**
+ * 取一条路由。变量名、默认值全部来自 models.ts，这里不再认识具体厂商。
+ * 缺 key 直接抛错：启动时宁可起不来，也不要拿着空 key 去请求。
  */
 export function loadRoute(id: ProviderId): Route {
-  switch (id) {
-    case 'deepseek':
-      return {
-        apiKey: required('DEEPSEEK_API_KEY'),
-        baseUrl: optional('DEEPSEEK_BASE_URL', 'https://api.deepseek.com/anthropic'),
-        model: optional('DS_PROBE_MODEL', optional('DEEPSEEK_MODEL', 'deepseek-v4.1-flash')),
-      }
-    case 'bailian':
-      return {
-        apiKey: required('DASHSCOPE_API_KEY'),
-        baseUrl: optional('DASHSCOPE_BASE_URL', 'https://dashscope.aliyuncs.com/apps/anthropic'),
-        model: optional('DASHSCOPE_MODEL', 'deepseek-v4.1-flash'),
-      }
-    case 'seed':
-      return {
-        apiKey: required('ARK_API_KEY'),
-        baseUrl: optional('ARK_BASE_URL', 'https://ark.cn-beijing.volces.com/api/v3'),
-        model: optional('ARK_MODEL', 'doubao-seed-1-6'),
-      }
+  const spec = findProvider(id)
+  if (spec === undefined) {
+    throw new Error(`不认识的提供商 ${id}（可用：${PROVIDERS.map((item) => item.id).join('、')}）`)
+  }
+  return {
+    provider: spec.id,
+    label: spec.label,
+    apiKey: required(spec.apiKeyEnv),
+    baseUrl: optional(spec.baseUrlEnv, spec.baseUrl),
+    model: optional(spec.modelEnv, spec.defaultModel),
   }
 }
