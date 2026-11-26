@@ -22,7 +22,7 @@ export interface SearchPayload {
 
 /** 装配时可覆盖的默认值。 */
 export interface WebSearchConfig {
-  /** 不传则从 TAVILY_API_KEY 读 */
+  /** 由装配层传入（app/config 读 TAVILY_API_KEY）；空视为没有 key，工具不注册 */
   apiKey?: string
   /** 单次请求超时，默认 20 秒 */
   timeoutMs?: number

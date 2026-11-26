@@ -5,8 +5,10 @@
  * 超时要说清多少毫秒。上层拿到的是已经分类过的错误，不需要再看状态码。
  *
  * 超时/取消/连不上这三类由 utils 的 sendRequest 统一收口，这里只提供文案。
+ *
+ * 不读环境变量：key 由装配层从 app/config 取好后传进来（见 createWebSearchTool），
+ * 这样 plugins 层不依赖 app 层，工具可以脱离这个 TUI 单独使用。
  */
-import { env, required } from '../../app/config.ts'
 import { failureText, sendRequest, squash } from '../utils/index.ts'
 import { TOOL_NAME } from './schema.ts'
 import type { SearchHit, SearchPayload, SearchRequest, WebSearchConfig } from './types.ts'
@@ -34,9 +36,7 @@ interface TavilyResponse {
 
 /** 启动时用：判断 key 在不在，决定要不要注册这个工具。 */
 export function hasTavilyKey(config: WebSearchConfig = {}): boolean {
-  if (config.apiKey !== undefined && config.apiKey !== '') return true
-  const value = env.TAVILY_API_KEY
-  return value !== undefined && value !== ''
+  return config.apiKey !== undefined && config.apiKey !== ''
 }
 
 function toHits(rows: readonly TavilyResult[]): SearchHit[] {
@@ -60,7 +60,10 @@ export async function searchTavily(
 ): Promise<SearchPayload> {
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const maxResults = request.maxResults ?? config.defaultMaxResults ?? DEFAULT_MAX_RESULTS
-  const apiKey = config.apiKey ?? required('TAVILY_API_KEY')
+  const apiKey = config.apiKey ?? ''
+  // 正常路径不会走到这里：没有 key 时装配层根本不注册这个工具。
+  // 留一条明确报错，方便有人绕过装配层直接调 client。
+  if (apiKey === '') throw new Error(`${TOOL_NAME} 缺少 TAVILY_API_KEY（应由装配层传入）`)
 
   const response = await sendRequest(
     ENDPOINT,

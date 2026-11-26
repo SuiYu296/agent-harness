@@ -28,7 +28,7 @@ import { createGetTimeTool } from '../../plugins/get-time/index.ts'
 import { DeepSeekAdapter } from '../../plugins/providers/deepseek/index.ts'
 import { createWebSearchTool, hasWebSearchKey } from '../../plugins/web-search/index.ts'
 import { createWebFetchTool } from '../../plugins/web-fetch/index.ts'
-import { loadRoute } from '../config.ts'
+import { loadRoute, optional } from '../config.ts'
 import { findPresetFile, pickPreset, readPresetTable } from '../preset.ts'
 import { installBehaviorPrompt } from './prompt.ts'
 
@@ -49,11 +49,18 @@ const PLUGIN_MODULES: Record<string, { plugin: unknown; config?: unknown }> = {
   'agent-loop': { plugin: AgentLoop, config: { agents: [] } },
 }
 
-/** 同理：preset 里的工具名 → 构造函数。加工具只加一行。 */
-const TOOL_FACTORIES: Record<string, () => ToolDefinition> = {
-  get_time: () => createGetTimeTool(),
-  'web-search': () => createWebSearchTool(),
-  'web-fetch': () => createWebFetchTool(),
+/**
+ * 同理：preset 里的工具名 → 构造函数。加工具只加一行。
+ *
+ * 需要外部依赖的工具（搜索要 key）由这一层把值传进去，插件自己不读 env。
+ * 这样 plugins/ 不依赖 app/，同一个工具可以脱离这个 TUI 单独装到别处。
+ */
+function createToolFactories(tavilyKey: string): Record<string, () => ToolDefinition> {
+  return {
+    get_time: () => createGetTimeTool(),
+    'web-search': () => createWebSearchTool({ apiKey: tavilyKey }),
+    'web-fetch': () => createWebFetchTool(),
+  }
 }
 
 /**
@@ -125,6 +132,10 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
   const table = readPresetTable(presetFile)
   const preset = pickPreset(table, options.preset ?? process.env.DSH_PRESET)
 
+  // 工具的依赖在这一层读齐再传下去：插件只收值，不碰 process.env
+  const tavilyKey = optional('TAVILY_API_KEY', '')
+  const toolFactories = createToolFactories(tavilyKey)
+
   // ② 先校验再动手：名字写错就在建 Context 之前报，不要装到一半
   for (const id of preset.plugins) {
     if (!(id in PLUGIN_MODULES)) {
@@ -132,8 +143,8 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
     }
   }
   for (const id of preset.tools) {
-    if (!(id in TOOL_FACTORIES)) {
-      throw new Error(`presets.yml 里的工具 ${id} 不认识（可用：${Object.keys(TOOL_FACTORIES).join('、')}）`)
+    if (!(id in toolFactories)) {
+      throw new Error(`presets.yml 里的工具 ${id} 不认识（可用：${Object.keys(toolFactories).join('、')}）`)
     }
   }
 
@@ -152,11 +163,11 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
   tools.setExecutor(new NativeToolExecutor(ctx))
 
   // ④ 按清单注册工具；搜索没 key 就跳过，模型连这个工具都看不到
-  const hasSearchKey = hasWebSearchKey()
+  const hasSearchKey = hasWebSearchKey({ apiKey: tavilyKey })
   const toolIds: string[] = []
   for (const id of preset.tools) {
     if (id === 'web-search' && !hasSearchKey) continue
-    tools.register(TOOL_FACTORIES[id]())
+    tools.register(toolFactories[id]())
     toolIds.push(id)
   }
   const hasSearch = toolIds.includes('web-search')
