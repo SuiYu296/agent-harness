@@ -77,12 +77,35 @@ npm run selfcheck    # 运行 dist/main.js 骨架自检
 一个变量只属于一家——`/model` 里用的名字就是这个前缀：
 
 ```bash
-# ~/.dsh/.env
+# ~/.dsh/.env —— 只放数据类变量（key、模型名、端点）
 BAILIAN_API_KEY=sk-...        # /model bailian/...
 DEEPSEEK_API_KEY=             # /model deepseek/...   不填就自动跳过这家
 TAVILY_API_KEY=tvly-...       # 不填就只少了 web-search 工具，其余照常
-# DSH_PROVIDER=bailian        # 启动用哪家；不写就用第一个配了 key 的
 ```
+
+**有一条硬边界：名字以 `DSH_` 开头的变量不能写进 `.env`。** `DSH_PROVIDER`、`DSH_PRESET`
+这类「启动类」变量决定进程怎么起来、代码与指令从哪加载、请求走哪条网络，dsh 只认继承来的
+进程环境；写进任何 `.env` 都会直接拒绝启动，`~/.dsh/.env` 也不例外：
+
+```
+dsh: /home/you/.dsh/.env sets "DSH_PROVIDER", which only the launching environment may set;
+export DSH_PROVIDER instead of putting it in a .env file
+```
+
+默认厂商得在 shell 里给 —— 或者干脆不给，不设就取表里第一个配了 key 的：
+
+```bash
+export DSH_PROVIDER=bailian            # 常驻
+DSH_PROVIDER=bailian ./dsh             # 只对这一次生效
+```
+
+同一份黑名单里还有一个按名字精确匹配的 `DEEPSEEK_BASE_URL`（不是前缀规则，只有它自己），
+而 `BAILIAN_BASE_URL`、`*_MODEL` 都不受限，可以正常放 `.env`。
+
+> 为什么这个坑很隐蔽：`./dsh` 走的是项目自己的 `src/app/config.ts`，它自己解析 `.env`，
+> 不跑 dsh 这层校验。于是同一行 `DSH_PROVIDER=bailian` 在 `./dsh` 下能跑，换成
+> `dsh --profile headless …` 就起不来。两处共用一个 `.env` 时，只有按「`DSH_*` 只 export」
+> 写才不会分裂。
 
 端点与默认模型都有兜底值，写在 `src/app/models.ts`——**加厂商、加同厂商的模型都只改这一个文件**：
 
@@ -95,9 +118,11 @@ TAVILY_API_KEY=tvly-...       # 不填就只少了 web-search 工具，其余照
 }
 ```
 
-变量名单见项目根 `.env.example`。**不要在 shell 里再 export 这些变量**：
-`process.env` 的优先级高于 `.env`，两处都写就会互相打架，而且登录 shell 与非登录 shell
-读到的值还不一样（前者读 `~/.profile`，后者不读）。
+变量名单见项目根 `.env.example`。**密钥类变量（`*_API_KEY`、`*_MODEL`）不要在 shell 里
+再 export**：`process.env` 的优先级高于 `.env`，两处都写会互相打架，而且登录 shell 与非登录
+shell 读到的值还不一样（前者读 `~/.profile`，后者不读）。
+
+反过来，`DSH_*` 只能 export、不能进 `.env` —— 见上一段。两类的方向是相反的，别写反。
 
 有没有生效不用猜：启动横幅的「工具」一行会直接标出来——
 `get_time · web-search · web-fetch` 表示三个都接了；`（缺 TAVILY_API_KEY，搜索未注册）`
