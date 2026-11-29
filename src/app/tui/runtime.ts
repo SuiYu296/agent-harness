@@ -221,9 +221,12 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
   let usageIn = 0
   let usageOut = 0
 
-  // 会话日志落盘，路径形如 ~/.dsh/sessions/<16hex>/<sessionId>/session.jsonl
-  const traceDir = join(homedir(), '.dsh', 'sessions', randomBytes(8).toString('hex'), String(sessionId))
-  const tracePath = join(traceDir, 'session.jsonl')
+  // 会话日志落盘。刻意放 ~/.dsh/traces/ 而不是 ~/.dsh/sessions/：
+  // 后者归 dsh 自己所有，它扫描时会按配置的压缩格式（zstd）解析其中的文件，
+  // 撞到我们写的 .jsonl 就以「compression 不匹配」为由拒绝启动。
+  // 路径形如 ~/.dsh/traces/<16hex>/<sessionId>.jsonl
+  const traceDir = join(homedir(), '.dsh', 'traces', randomBytes(8).toString('hex'))
+  const tracePath = join(traceDir, `${String(sessionId)}.jsonl`)
   let writtenSeq = 0
 
   /** 把这一轮新产生的事件追加进 jsonl。只管落盘，不负责显示。 */
