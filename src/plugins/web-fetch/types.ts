@@ -23,6 +23,16 @@ export interface FetchPayload {
   truncated: boolean
   /** 原始响应的 content-type，便于判断「这是不是网页」 */
   contentType: string
+  /**
+   * 浏览器打开这条地址时会不会在页面里直接显示。
+   * false 表示服务端设了 content-disposition: attachment，点开就是下载。
+   * 决定这件事的是响应头，不是地址后缀 —— .jpg 结尾一样可能下载。
+   */
+  inline: boolean
+  /** 响应里的 content-disposition 原文，没有就是空串（渲染时给模型看证据） */
+  contentDisposition: string
+  /** content-length，未知就是 0 */
+  bytes: number
 }
 
 /** 装配时可覆盖的默认值。 */

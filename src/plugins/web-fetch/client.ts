@@ -20,6 +20,18 @@ const DEFAULT_USER_AGENT = 'agent-harness/0.1 (CLI; +https://github.com)'
 /** 硬上限：再大的页面也不读进来，直接截断 */
 const HARD_LIMIT_BYTES = 4 * 1024 * 1024
 
+/**
+ * 图片、音频、视频。
+ *
+ * 这类响应读进来只会是一串乱码，对模型没有任何用处；能回答「这是什么、点开会怎样」
+ * 的只有响应头。所以单独走一条分支：不读 body，只回报类型与浏览器的处理方式。
+ */
+const MEDIA_TYPE = /^(?:image|audio|video)\//
+
+function isMediaType(contentType: string): boolean {
+  return MEDIA_TYPE.test(contentType.toLowerCase())
+}
+
 function parseUrl(raw: string): URL {
   const text = raw.trim()
   if (text === '') throw new Error(`${TOOL_NAME} 需要一个非空的 url`)
@@ -36,7 +48,14 @@ function parseUrl(raw: string): URL {
 }
 
 /** 按 content-type 决定怎么抽正文；不是文本就直接失败。 */
-function toPayload(url: string, contentType: string, raw: string, maxChars: number): FetchPayload {
+function toPayload(
+  url: string,
+  contentType: string,
+  raw: string,
+  maxChars: number,
+  contentDisposition: string,
+  bytes: number,
+): FetchPayload {
   const type = contentType.toLowerCase()
   const isHtml = type === '' || type.includes('html') || type.includes('xml')
   const isText = isHtml || type.startsWith('text/') || type.includes('json')
@@ -56,6 +75,9 @@ function toPayload(url: string, contentType: string, raw: string, maxChars: numb
     images: extracted.images,
     truncated,
     contentType: type === '' ? '(未声明)' : type,
+    inline: !/attachment/i.test(contentDisposition),
+    contentDisposition,
+    bytes,
   }
 }
 
@@ -102,16 +124,32 @@ export async function fetchPage(
     throw new Error(`${TOOL_NAME} 失败：HTTP ${response.status} ${detail}`)
   }
 
+  const contentType = response.headers.get('content-type') ?? ''
+  const contentDisposition = response.headers.get('content-disposition') ?? ''
+  const finalUrl = response.url === '' ? target.href : response.url
   const declared = Number(response.headers.get('content-length') ?? '0')
+
+  // 图片/音视频不读 body：几 MB 二进制对模型没用，而且读了也只会在提取阶段被删光。
+  // 决定「点开是显示还是下载」的是 content-disposition，以前这里直接抛错，
+  // 模型拿不到这个头，只能按 .jpg 后缀猜 —— 猜错了还会写成「已确认」。
+  if (isMediaType(contentType)) {
+    return {
+      url: finalUrl,
+      title: '',
+      text: '',
+      images: [],
+      truncated: false,
+      contentType,
+      inline: !/attachment/i.test(contentDisposition),
+      contentDisposition,
+      bytes: declared,
+    }
+  }
+
   if (declared > HARD_LIMIT_BYTES) {
     throw new Error(`${TOOL_NAME} 页面太大（${Math.round(declared / 1024 / 1024)}MB），超过 4MB 上限`)
   }
 
   const raw = await response.text()
-  return toPayload(
-    response.url === '' ? target.href : response.url,
-    response.headers.get('content-type') ?? '',
-    raw,
-    maxChars,
-  )
+  return toPayload(finalUrl, contentType, raw, maxChars, contentDisposition, declared)
 }

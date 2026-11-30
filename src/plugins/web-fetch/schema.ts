@@ -13,8 +13,10 @@ export const TOOL_NAME = 'web-fetch'
 export const DESCRIPTION =
   '抓取一个网页或文本地址，返回标题、去掉导航/脚本后的正文，以及正文里的图片直链（最多 10 张）。' +
   '当搜索结果的摘要不够、或用户直接给了链接需要核对原文时用它；' +
-  '用户要图时把图片直链原样给出，不要只给文章页地址；' +
-  '图片直链可能受站点防盗链限制，打不开就让用户回原页面看。'
+  '用户要图时把图片直链原样给出，不要只给文章页地址。' +
+  '抓图片/音视频地址时不会报错，而是返回它的类型和 inline 字段：true 表示浏览器直接显示，' +
+  'false 表示服务端设了 attachment、点开就是下载。' +
+  '用户问「能不能直接打开」时先抓一下那条地址看 inline，不要按 .jpg 后缀猜。'
 
 /** 入参是宽松类型（core 直接透传给厂商），所以可以写 minimum/maximum。 */
 export const PARAMETERS: Record<string, unknown> = {
@@ -44,9 +46,30 @@ export const OUTPUT_SCHEMA: JsonSchemaNode = {
     images: { type: 'array', items: { type: 'string' } },
     truncated: { type: 'boolean' },
     contentType: { type: 'string' },
+    inline: { type: 'boolean' },
+    contentDisposition: { type: 'string' },
+    bytes: { type: 'integer' },
   },
-  required: ['url', 'title', 'text', 'images', 'truncated', 'contentType'],
+  required: [
+    'url',
+    'title',
+    'text',
+    'images',
+    'truncated',
+    'contentType',
+    'inline',
+    'contentDisposition',
+    'bytes',
+  ],
   additionalProperties: false,
+}
+
+/** 把字节数写成模型和人都能读的短形式。 */
+function sizeText(bytes: number): string {
+  if (bytes <= 0) return '大小未知'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 /**
@@ -58,6 +81,20 @@ export const OUTPUT_SCHEMA: JsonSchemaNode = {
 export function renderWebFetch(_args: unknown, value: unknown): ContentBlock[] {
   const payload = value as FetchPayload
   const head: string[] = [`抓取：${payload.url}`]
+
+  // 媒体文件没有正文，唯一有用的是「点开是显示还是下载」，直接说清楚。
+  // 这句必须写成确定语气：模型拿到 inline 之后不该再猜，也不该把猜测说成「已确认」。
+  if (/^(?:image|audio|video)\//i.test(payload.contentType)) {
+    head.push(`这是 ${payload.contentType}（${sizeText(payload.bytes)}），不是网页。`)
+    if (payload.inline) {
+      head.push('浏览器打开：在页面里直接显示，不会触发下载。')
+    } else {
+      const header = payload.contentDisposition === '' ? '' : `（content-disposition: ${payload.contentDisposition}）`
+      head.push(`浏览器打开：会触发下载${header}，不能在页面里直接看。`)
+    }
+    return [{ type: 'text', text: head.join('\n') }]
+  }
+
   if (payload.title !== '') head.push(`标题：${payload.title}`)
   if (payload.truncated) head.push(`（正文已截断到 ${payload.text.length} 字，需要更多可调大 max_chars）`)
 
@@ -65,6 +102,7 @@ export function renderWebFetch(_args: unknown, value: unknown): ContentBlock[] {
   if (payload.images.length > 0) {
     head.push('', `文中图片（${payload.images.length} 张，直链）：`)
     payload.images.forEach((src, index) => head.push(`${index + 1}. ${src}`))
+    head.push('（这些只是地址，能不能直接显示要逐条抓一次看 inline）')
   }
 
   return [{ type: 'text', text: `${head.join('\n')}\n\n${payload.text}` }]
