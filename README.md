@@ -81,6 +81,7 @@ npm run selfcheck    # 运行 dist/main.js 骨架自检
 BAILIAN_API_KEY=sk-...        # /model bailian/...
 DEEPSEEK_API_KEY=             # /model deepseek/...   不填就自动跳过这家
 TAVILY_API_KEY=tvly-...       # 不填就只少了 web-search 工具，其余照常
+# DEEPSEEK_THINKING=disabled  # 可选；不填就用服务端默认（DeepSeek 默认开思考）
 ```
 
 **有一条硬边界：名字以 `DSH_` 开头的变量不能写进 `.env`。** `DSH_PROVIDER`、`DSH_PRESET`
@@ -123,6 +124,12 @@ DSH_PROVIDER=bailian ./dsh             # 只对这一次生效
 shell 读到的值还不一样（前者读 `~/.profile`，后者不读）。
 
 反过来，`DSH_*` 只能 export、不能进 `.env` —— 见上一段。两类的方向是相反的，别写反。
+
+**思考模式默认是开的。** 请求体里不带 `thinking` 字段，于是走服务端默认（DeepSeek 文档：
+默认 enabled、effort=high），每轮先出一段思维链再答，首字延迟和输出 token 都明显变多。
+要关掉就在 `.env` 里写 `<PROVIDER>_THINKING=disabled`（如 `DEEPSEEK_THINKING=disabled`），
+这时请求体才会带 `{"thinking":{"type":"disabled"}}`；不写这个变量时代码一个字段都不加，
+行为与服务端默认完全一致。`/reasoning` 只是控制思维链要不要回显，不影响开关。
 
 有没有生效不用猜：启动横幅的「工具」一行会直接标出来——
 `get_time · web-search · web-fetch` 表示三个都接了；`（缺 TAVILY_API_KEY，搜索未注册）`
