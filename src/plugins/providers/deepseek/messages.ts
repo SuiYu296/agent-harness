@@ -4,6 +4,19 @@
  * 只做翻译，不碰网络。最容易出错的地方都在这里：tool_use 的 input 必须是对象
  * （arguments 是空串时给 {}）、tool_result 要挂在 user 角色下、system 走顶层字段
  * 而不是 messages[]。
+ *
+ * 还有两条官方端点校验得比百炼严，不满足直接 400：
+ *
+ *   1. 紧跟在 assistant 后面的那条 user 里，必须一次带上该 assistant 消息「所有」
+ *      tool_use 的结果。core 每执行完一个工具就追加一条 role: 'tool'，逐条翻译会
+ *      变成几条连续的 user，官方端点只认第一条，报
+ *      「`tool_use` ids were found without `tool_result` blocks immediately after」。
+ *      所以末尾的 flush 把连续同角色的消息合并成一条。
+ *
+ *   2. 请求带 tools 时，历史轮次的思考内容必须原样回传，否则报
+ *      「The `content[].thinking` in the thinking mode must be passed back」。
+ *      中立消息里对应的是 reasoning 块，翻译回 { type: 'thinking' }，
+ *      并且必须排在 content 最前面。实测官方与百炼都不校验 signature。
  */
 import type { ContentBlock, GenerateOptions, RequestMessage, ToolSchema } from '../../../core/llm/types.ts'
 
@@ -30,8 +43,15 @@ function toAnthropicMessage(message: RequestMessage): AnthropicMessage | undefin
       return content.length === 0 ? undefined : { role: 'user', content }
     }
     case 'assistant': {
+      // 思考块单独攒着：Anthropic 要求 thinking 永远是 content 的第一段
+      const thinking: unknown[] = []
       const content: unknown[] = []
       for (const block of message.content) {
+        if (block.type === 'reasoning') {
+          const text = (block as { text: string }).text
+          if (text !== '') thinking.push({ type: 'thinking', thinking: text })
+          continue
+        }
         if (block.type === 'text' && block.text !== '') {
           content.push({ type: 'text', text: block.text })
           continue
@@ -46,7 +66,8 @@ function toAnthropicMessage(message: RequestMessage): AnthropicMessage | undefin
           content.push({ type: 'tool_use', id: block.id, name: block.name, input })
         }
       }
-      return content.length === 0 ? undefined : { role: 'assistant', content }
+      const merged = [...thinking, ...content]
+      return merged.length === 0 ? undefined : { role: 'assistant', content: merged }
     }
     case 'tool': {
       const body = textOf(message.content)
@@ -77,7 +98,14 @@ export function buildRequestBody(options: GenerateOptions, maxTokens: number): R
       continue
     }
     const translated = toAnthropicMessage(message)
-    if (translated !== undefined) messages.push(translated)
+    if (translated === undefined) continue
+    // 连续同角色合并：并发工具的结果必须挤进同一条 user，否则官方端点只认第一条
+    const last = messages[messages.length - 1]
+    if (last !== undefined && last.role === translated.role) {
+      last.content.push(...translated.content)
+      continue
+    }
+    messages.push(translated)
   }
 
   const tools = (options.tools ?? []).map((tool: ToolSchema) => ({
