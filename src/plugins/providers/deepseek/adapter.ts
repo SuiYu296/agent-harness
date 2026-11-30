@@ -27,7 +27,7 @@ export class DeepSeekAdapter extends LlmAdapter {
   }
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    const body = buildRequestBody(options, this.options.maxTokens ?? DEFAULT_MAX_TOKENS)
+    const body = buildRequestBody(options, this.options.maxTokens ?? DEFAULT_MAX_TOKENS, this.options.thinking)
     const response = await fetch(`${this.options.baseUrl.replace(/\/$/, '')}/v1/messages`, {
       method: 'POST',
       headers: {

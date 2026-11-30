@@ -19,6 +19,7 @@
  *      并且必须排在 content 最前面。实测官方与百炼都不校验 signature。
  */
 import type { ContentBlock, GenerateOptions, RequestMessage, ToolSchema } from '../../../core/llm/types.ts'
+import type { ThinkingMode } from './types.ts'
 
 interface AnthropicMessage {
   role: 'user' | 'assistant'
@@ -86,8 +87,12 @@ function toAnthropicMessage(message: RequestMessage): AnthropicMessage | undefin
   }
 }
 
-/** 组装 Anthropic 请求体。 */
-export function buildRequestBody(options: GenerateOptions, maxTokens: number): Record<string, unknown> {
+/** 组装 Anthropic 请求体。thinking 为 undefined 时不发该字段，由服务端决定。 */
+export function buildRequestBody(
+  options: GenerateOptions,
+  maxTokens: number,
+  thinking?: ThinkingMode,
+): Record<string, unknown> {
   let system = options.system ?? ''
   const messages: AnthropicMessage[] = []
 
@@ -121,6 +126,8 @@ export function buildRequestBody(options: GenerateOptions, maxTokens: number): R
     ...(system === '' ? {} : { system }),
     messages,
     ...(tools.length === 0 ? {} : { tools }),
+    // 只有显式配了才发；不发 = 服务端默认（DeepSeek 目前默认开、effort=high）
+    ...(thinking === undefined ? {} : { thinking: { type: thinking } }),
     ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
     ...(options.stop === undefined || options.stop.length === 0 ? {} : { stop_sequences: options.stop }),
   }

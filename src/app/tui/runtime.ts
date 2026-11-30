@@ -190,7 +190,12 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
     const route = loadRoute(id)
     llm.registerAdapter(
       [id],
-      new DeepSeekAdapter({ baseUrl: route.baseUrl, apiKey: route.apiKey, maxTokens: MAX_TOKENS }),
+      new DeepSeekAdapter({
+        baseUrl: route.baseUrl,
+        apiKey: route.apiKey,
+        maxTokens: MAX_TOKENS,
+        thinking: route.thinking,
+      }),
     )
     registered.add(id)
     return { ok: true, route }

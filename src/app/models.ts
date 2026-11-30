@@ -26,6 +26,12 @@ export interface ProviderSpec {
   readonly baseUrl: string
   /** 默认模型变量名 */
   readonly modelEnv: string
+  /**
+   * 思考模式开关变量名，例：DEEPSEEK_THINKING。
+   * 不设 = 不发这个字段，交给服务端默认（DeepSeek 目前默认开、effort=high）。
+   * 设成 disabled 才显式关闭。
+   */
+  readonly thinkingEnv: string
   /** 变量没设时用的默认模型 */
   readonly defaultModel: string
   /** 常用模型，只用于 /model 展示，写错不影响调用 */
@@ -42,6 +48,7 @@ export const PROVIDERS: readonly ProviderSpec[] = [
     baseUrl: 'https://dashscope.aliyuncs.com/apps/anthropic',
     modelEnv: 'BAILIAN_MODEL',
     defaultModel: 'deepseek-v4.1-flash',
+    thinkingEnv: 'BAILIAN_THINKING',
     // 百炼控制台的 Model ID 直接往这里加，例如 qwen 系列
     models: ['deepseek-v4.1-flash'],
   },
@@ -54,6 +61,7 @@ export const PROVIDERS: readonly ProviderSpec[] = [
     baseUrl: 'https://api.deepseek.com/anthropic',
     modelEnv: 'DEEPSEEK_MODEL',
     defaultModel: 'deepseek-chat',
+    thinkingEnv: 'DEEPSEEK_THINKING',
     models: ['deepseek-chat', 'deepseek-reasoner'],
   },
 ]

@@ -11,6 +11,9 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { PROVIDERS, findProvider, type ProviderSpec } from './models.ts'
 
+/** 思考模式的显式开关；undefined 表示不发这个字段，由服务端决定 */
+export type ThinkingMode = 'enabled' | 'disabled'
+
 /** 一条路由需要的东西 */
 export interface Route {
   provider: string
@@ -18,6 +21,7 @@ export interface Route {
   apiKey: string
   baseUrl: string
   model: string
+  thinking?: ThinkingMode
 }
 
 /** 提供商名字由 models.ts 定义，这里只留别名，避免联合类型散在代码里 */
@@ -94,6 +98,23 @@ export function baseUrlOf(id: string): string {
 }
 
 /**
+ * 思考模式：不设（或写了看不懂的值）就返回 undefined，请求里根本不发这个字段，
+ * 交给服务端默认——DeepSeek 官方目前是「默认开、effort=high」。
+ * 只有明确写 disabled/off/0/false 之类才关。
+ */
+export function thinkingOf(spec: ProviderSpec): ThinkingMode | undefined {
+  const raw = env[spec.thinkingEnv]
+  if (raw === undefined) return undefined
+  const value = raw.trim().toLowerCase()
+  if (value === '') return undefined
+  if (value === 'disabled' || value === 'off' || value === 'false' || value === '0' || value === 'none') {
+    return 'disabled'
+  }
+  if (value === 'enabled' || value === 'on' || value === 'true' || value === '1') return 'enabled'
+  return undefined
+}
+
+/**
  * 启动默认用哪家：DSH_PROVIDER > 第一个配了 key 的 > 表里第一条。
  * 只决定启动值；之后 /model 可以切到任何配了 key 的提供商。
  */
@@ -122,5 +143,6 @@ export function loadRoute(id: ProviderId): Route {
     apiKey: required(spec.apiKeyEnv),
     baseUrl: optional(spec.baseUrlEnv, spec.baseUrl),
     model: optional(spec.modelEnv, spec.defaultModel),
+    thinking: thinkingOf(spec),
   }
 }
