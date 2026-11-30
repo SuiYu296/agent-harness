@@ -184,7 +184,7 @@ adapter 一旦建好，baseUrl 与 key 就固定了；core 也不允许同一个
 | `presets.yml` | 声明式装配：插件、工具、提示段 |
 | `src/plugins/get-time/` | 时间工具：无网络、无 key，只有 `schema.ts` 与 `index.ts` |
 | `src/plugins/web-search/` | Tavily 搜索工具：`schema.ts` 模型契约、`client.ts` 网络层、`index.ts` 装配 |
-| `src/plugins/web-fetch/` | 抓网页正文：`extract.ts` HTML 清洗、`client.ts` 抓取与内容类型判断 |
+| `src/plugins/web-fetch/` | 抓网页：`extract.ts` 正文清洗与图片直链提取、`client.ts` 抓取与内容类型判断 |
 | `src/plugins/executor/` | 工具执行壳，内调 core 的 batch 管线（不是工具） |
 | `src/plugins/providers/deepseek/` | Anthropic 协议适配：`messages.ts` 请求、`sse.ts` 响应、`failure.ts` 错误映射 |
 | `src/plugins/utils/` | 插件层共用：文本压缩与截断、超时合并、统一请求壳 `sendRequest` |

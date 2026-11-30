@@ -115,23 +115,156 @@ function pickRoot(html: string): string {
   return candidate.length >= 300 ? main : html
 }
 
+/** 这些词出现在地址或 alt 里，基本不是正文配图（导航图标、头像、广告位、二维码、相关推荐）。 */
+const NOISE_IMAGE = /(icon|logo|avatar|emoji|sprite|placeholder|loading|spacer|lazyload|pixel|qrcode|qr[-_]?code|share|banner|advert|doubleclick|analytics|blank\.|1x1|preview|related|recommend)/i
+
+/** 一张页面最多带几张图：再多模型也不会引用，只会把上下文撑长。 */
+const MAX_IMAGES = 10
+
+/** 小于这个像素宽/高的 <img> 一律当图标丢掉。 */
+const MIN_IMAGE_SIDE = 120
+
+/** 把 <img ...> 的属性摊平成 map，属性值已解实体。 */
+function attrsOf(tag: string): Map<string, string> {
+  const map = new Map<string, string>()
+  const pattern = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(tag)) !== null) {
+    map.set(match[1].toLowerCase(), decodeEntities(match[2] ?? match[3] ?? match[4] ?? ''))
+  }
+  return map
+}
+
+/**
+ * srcset 里通常从最小到最大排，取最后一项（去描述符）。
+ * 例：`a.jpg 1x, b.jpg 2x` → `b.jpg`；`a.jpg 640w, b.jpg 1280w` → `b.jpg`。
+ */
+function largestFromSrcset(srcset: string): string {
+  const parts = srcset.split(',').map((part) => part.trim()).filter((part) => part !== '')
+  const last = parts[parts.length - 1]
+  return last === undefined ? '' : (last.split(/\s+/)[0] ?? '')
+}
+
+/**
+ * 从 <a href> 里挖图片地址。两种常见写法：
+ *   1. href 本身就是图片：`https://img/a.jpg`
+ *   2. href 是看图页，真地址在查询串里：`/showimage/x.shtml?https://img/a.jpg`
+ *      （游民星空这类站点的缩略图和原图就是这么配对的）
+ */
+function imageFromHref(href: string): string {
+  // 先看查询串里有没有嵌着图片地址：`/showimage/x.shtml?https://img/a.jpg`
+  // 必须先查这一条 —— 这种 href 本身也以 .jpg 结尾，先跑「本身是图片」的判断会
+  // 把整个看图页地址当成图片链接返回。
+  const query = href.indexOf('?')
+  if (query >= 0) {
+    let tail = href.slice(query + 1)
+    try {
+      tail = decodeURIComponent(tail)
+    } catch {
+      // 编码坏了就按原样找，找不到自然返回空
+    }
+    const found = /(https?:\/\/[^\s"'<>&]+\.(?:jpe?g|png|webp|gif|avif))/i.exec(tail)
+    if (found !== null) return found[1]
+  }
+  if (/^https?:\/\/[^\s"'<>]+\.(?:jpe?g|png|webp|gif|avif)(?:[?#][^\s"'<>]*)?$/i.test(href)) return href
+  return ''
+}
+
+/**
+ * 取紧挨在 <img> 前面的那个 <a> 的 href。
+ *
+ * 只认「直接父级」：往前找最后一个 <a 开标签，如果它之前还有 </a>，说明这个 a
+ * 在更外层包着别的块，不是这张图的看图链接，放弃。
+ */
+function parentAnchorHref(html: string, index: number): string {
+  const before = html.slice(Math.max(0, index - 600), index)
+  if (before.lastIndexOf('</a>') > before.lastIndexOf('<a ')) return ''
+  const anchors = [...before.matchAll(/<a\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)]
+  const last = anchors[anchors.length - 1]
+  return last === undefined ? '' : decodeEntities(last[1] ?? last[2] ?? '')
+}
+
+/**
+ * 抽正文里的图片直链。
+ *
+ * 顺序：先删 script/style/svg/nav 等噪音块（否则脚本里的图片字符串会被当成图），
+ * 再扫 <img>。地址按这个优先级取：
+ *
+ *   父级 <a href> 里能挖到的原图  >  data-src 一类懒加载属性  >  srcset 最大项  >  src
+ *
+ * 很多站点的 <img> 只是缩略图（small_xxx.jpg），原图地址挂在外面那层看图链接上，
+ * 先看 a 才能拿到可直接打开的大图。
+ *
+ * 再按标签里的 width/height（含 original-image-width）与地址关键字过滤图标、
+ * 头像、二维码、追踪像素；剩下的漏网之鱼靠「最多 10 张」兜底。
+ */
+export function extractImages(html: string, baseUrl = ''): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  const pattern = /<img\b[^>]*>/gi
+  let match: RegExpExecArray | null
+
+  while ((match = pattern.exec(html)) !== null && out.length < MAX_IMAGES) {
+    const attrs = attrsOf(match[0])
+    const alt = attrs.get('alt') ?? ''
+    const width = Number.parseInt(attrs.get('original-image-width') ?? attrs.get('width') ?? '', 10)
+    const height = Number.parseInt(attrs.get('original-image-height') ?? attrs.get('height') ?? '', 10)
+    if (Number.isFinite(width) && width > 0 && width < MIN_IMAGE_SIDE) continue
+    if (Number.isFinite(height) && height > 0 && height < MIN_IMAGE_SIDE) continue
+
+    let raw = imageFromHref(parentAnchorHref(html, match.index ?? 0))
+    if (raw === '') {
+      raw = attrs.get('data-src')
+        ?? attrs.get('data-original')
+        ?? attrs.get('data-actualsrc')
+        ?? attrs.get('data-lazy-src')
+        ?? attrs.get('data-echo')
+        ?? ''
+    }
+    if (raw === '') {
+      const srcset = attrs.get('srcset') ?? ''
+      if (srcset !== '') raw = largestFromSrcset(srcset)
+    }
+    if (raw === '') raw = attrs.get('src') ?? ''
+    if (raw === '' || NOISE_IMAGE.test(raw) || NOISE_IMAGE.test(alt)) continue
+
+    let absolute: string
+    try {
+      absolute = new URL(raw, baseUrl === '' ? undefined : baseUrl).href
+    } catch {
+      continue
+    }
+    if (!/^https?:/i.test(absolute)) continue
+    if (/\.svg(?:[?#]|$)/i.test(absolute)) continue
+    if (seen.has(absolute)) continue
+    seen.add(absolute)
+    out.push(absolute)
+  }
+
+  return out
+}
+
 export interface ExtractResult {
   title: string
   text: string
+  /** 正文里的图片直链，已补成绝对地址、去过重、过滤过图标类噪音 */
+  images: string[]
 }
 
-/** 从整页 HTML 里取标题与正文。 */
-export function extractHtml(html: string): ExtractResult {
+/** 从整页 HTML 里取标题、正文与图片直链。baseUrl 用来把相对地址补全。 */
+export function extractHtml(html: string, baseUrl = ''): ExtractResult {
   const title = firstMatch(html, /<title\b[^>]*>([\s\S]*?)<\/title>/i)
     || firstMatch(html, /<meta\b[^>]*property=["']og:title["'][^>]*content=["']([\s\S]*?)["']/i)
 
   const bodyOnly = /<body\b[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1] ?? html
-  const text = decodeEntities(tidy(breakBlocks(dropNoiseBlocks(pickRoot(bodyOnly)))))
+  const root = pickRoot(bodyOnly)
+  const text = decodeEntities(tidy(breakBlocks(dropNoiseBlocks(root))))
+  const images = extractImages(dropNoiseBlocks(root), baseUrl)
 
-  return { title, text }
+  return { title, text, images }
 }
 
 /** 非 HTML 的纯文本（text/plain、json、markdown）只需要统一空白的收尾。 */
 export function extractPlain(text: string): ExtractResult {
-  return { title: '', text: tidy(text) }
+  return { title: '', text: tidy(text), images: [] }
 }

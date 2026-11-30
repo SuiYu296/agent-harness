@@ -33,4 +33,4 @@ export function createWebFetchTool(config: WebFetchConfig = {}): ToolDefinition 
 }
 
 export type { FetchPayload, WebFetchConfig } from './types.ts'
-export { extractHtml, extractPlain } from './extract.ts'
+export { extractHtml, extractImages, extractPlain } from './extract.ts'

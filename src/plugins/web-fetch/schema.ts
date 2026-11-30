@@ -11,9 +11,10 @@ import type { FetchPayload } from './types.ts'
 export const TOOL_NAME = 'web-fetch'
 
 export const DESCRIPTION =
-  '抓取一个网页或文本地址，返回标题和去掉导航/脚本后的正文。' +
+  '抓取一个网页或文本地址，返回标题、去掉导航/脚本后的正文，以及正文里的图片直链（最多 10 张）。' +
   '当搜索结果的摘要不够、或用户直接给了链接需要核对原文时用它；' +
-  '只要一段摘要就别再抓，抓回来的正文也可能被站点截断。'
+  '用户要图时把图片直链原样给出，不要只给文章页地址；' +
+  '图片直链可能受站点防盗链限制，打不开就让用户回原页面看。'
 
 /** 入参是宽松类型（core 直接透传给厂商），所以可以写 minimum/maximum。 */
 export const PARAMETERS: Record<string, unknown> = {
@@ -40,10 +41,11 @@ export const OUTPUT_SCHEMA: JsonSchemaNode = {
     url: { type: 'string' },
     title: { type: 'string' },
     text: { type: 'string' },
+    images: { type: 'array', items: { type: 'string' } },
     truncated: { type: 'boolean' },
     contentType: { type: 'string' },
   },
-  required: ['url', 'title', 'text', 'truncated', 'contentType'],
+  required: ['url', 'title', 'text', 'images', 'truncated', 'contentType'],
   additionalProperties: false,
 }
 
@@ -58,6 +60,12 @@ export function renderWebFetch(_args: unknown, value: unknown): ContentBlock[] {
   const head: string[] = [`抓取：${payload.url}`]
   if (payload.title !== '') head.push(`标题：${payload.title}`)
   if (payload.truncated) head.push(`（正文已截断到 ${payload.text.length} 字，需要更多可调大 max_chars）`)
+
+  // 图片放在正文前面：模型回答时常常只读开头，放后面容易被忽略。
+  if (payload.images.length > 0) {
+    head.push('', `文中图片（${payload.images.length} 张，直链）：`)
+    payload.images.forEach((src, index) => head.push(`${index + 1}. ${src}`))
+  }
 
   return [{ type: 'text', text: `${head.join('\n')}\n\n${payload.text}` }]
 }

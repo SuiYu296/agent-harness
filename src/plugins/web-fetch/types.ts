@@ -13,6 +13,12 @@ export interface FetchPayload {
   title: string
   /** 正文纯文本，已去掉标签、脚本、样式，按空行分段 */
   text: string
+  /**
+   * 正文里的图片直链（绝对地址，最多 10 张）。
+   * 已按标签尺寸与地址关键字滤掉图标、头像、二维码一类噪音，但站点可能开防盗链，
+   * 拿到直链能不能直接打开取决于对方。
+   */
+  images: string[]
   /** 是否因为 max_chars 被截断 */
   truncated: boolean
   /** 原始响应的 content-type，便于判断「这是不是网页」 */

@@ -45,7 +45,7 @@ function toPayload(url: string, contentType: string, raw: string, maxChars: numb
     throw new Error(`${TOOL_NAME} 拿到的是 ${type || '未知类型'}，不是网页或文本，换一个地址试试`)
   }
 
-  const extracted = isHtml ? extractHtml(raw) : extractPlain(raw)
+  const extracted = isHtml ? extractHtml(raw, url) : extractPlain(raw)
   const truncated = extracted.text.length > maxChars
   const text = truncated ? extracted.text.slice(0, maxChars) : extracted.text
 
@@ -53,6 +53,7 @@ function toPayload(url: string, contentType: string, raw: string, maxChars: numb
     url,
     title: extracted.title,
     text: text === '' ? '（页面没有可读正文，可能是纯框架页或需要登录）' : text,
+    images: extracted.images,
     truncated,
     contentType: type === '' ? '(未声明)' : type,
   }
