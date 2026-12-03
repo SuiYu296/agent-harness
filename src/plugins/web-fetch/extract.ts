@@ -118,6 +118,18 @@ function pickRoot(html: string): string {
 /** 这些词出现在地址或 alt 里，基本不是正文配图（导航图标、头像、广告位、二维码、相关推荐）。 */
 const NOISE_IMAGE = /(icon|logo|avatar|emoji|sprite|placeholder|loading|spacer|lazyload|pixel|qrcode|qr[-_]?code|share|banner|advert|doubleclick|analytics|blank\.|1x1|preview|related|recommend)/i
 
+/** head 里声明图片的 meta key（property 或 name 都可能）。 */
+const META_IMAGE_KEYS = new Set([
+  'og:image',
+  'og:image:url',
+  'og:image:secure_url',
+  'twitter:image',
+  'twitter:image:src',
+])
+
+/** 站点图标的 rel 取值；shortcut icon 是 IE 时代的老写法，仍然常见。 */
+const ICON_RELS = new Set(['icon', 'shortcut icon', 'apple-touch-icon', 'apple-touch-icon-precomposed'])
+
 /** 一张页面最多带几张图：再多模型也不会引用，只会把上下文撑长。 */
 const MAX_IMAGES = 10
 
@@ -244,10 +256,69 @@ export function extractImages(html: string, baseUrl = ''): string[] {
   return out
 }
 
+/**
+ * 从 head 的元数据里取图片地址。
+ *
+ * 纯 JS 渲染的站点（官网首页、SPA）服务端 HTML 的 body 里往往一个 <img> 都没有，
+ * 图片全是客户端生成的。但分享卡片和站点图标一般还写在 head 里 —— 这是这类页面
+ * 唯一稳定存在的图片线索。
+ *
+ * 有意不过 NOISE_IMAGE：那条正则里有 logo，而 logo 正是这里想要的东西。head 里的
+ * 地址是站点自己声明的，可信度比正文里随手写的 class/alt 高。
+ */
+function metaImages(html: string, baseUrl: string): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+
+  const add = (raw: string): void => {
+    if (out.length >= MAX_IMAGES) return
+    const trimmed = raw.trim()
+    if (trimmed === '') return
+    let absolute: string
+    try {
+      absolute = new URL(trimmed, baseUrl === '' ? undefined : baseUrl).href
+    } catch {
+      return
+    }
+    if (!/^https?:/i.test(absolute)) return
+    if (/\.svg(?:[?#]|$)/i.test(absolute)) return
+    if (seen.has(absolute)) return
+    seen.add(absolute)
+    out.push(absolute)
+  }
+
+  // 顺序按信息量排：分享主图 > 站点图标（apple-touch-icon 通常 180×180，比 16×16 有用）
+  for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const attrs = attrsOf(tag[0])
+    const key = (attrs.get('property') ?? attrs.get('name') ?? '').toLowerCase()
+    if (META_IMAGE_KEYS.has(key)) add(attrs.get('content') ?? '')
+  }
+  for (const tag of html.matchAll(/<link\b[^>]*>/gi)) {
+    const attrs = attrsOf(tag[0])
+    const rel = (attrs.get('rel') ?? '').toLowerCase().trim()
+    if (ICON_RELS.has(rel)) add(attrs.get('href') ?? '')
+  }
+
+  return out
+}
+
+/** 正文图在前、head 兜底在后，总数封顶；同一地址只留第一条。 */
+function mergeImages(first: readonly string[], second: readonly string[]): string[] {
+  const merged: string[] = []
+  const seen = new Set<string>()
+  for (const src of [...first, ...second]) {
+    if (seen.has(src)) continue
+    seen.add(src)
+    merged.push(src)
+    if (merged.length >= MAX_IMAGES) break
+  }
+  return merged
+}
+
 export interface ExtractResult {
   title: string
   text: string
-  /** 正文里的图片直链，已补成绝对地址、去过重、过滤过图标类噪音 */
+  /** 图片直链：正文配图在前，head 里的分享图/站点图标兜底；已绝对化、去重、滤过图标噪音 */
   images: string[]
 }
 
@@ -259,7 +330,12 @@ export function extractHtml(html: string, baseUrl = ''): ExtractResult {
   const bodyOnly = /<body\b[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1] ?? html
   const root = pickRoot(bodyOnly)
   const text = decodeEntities(tidy(breakBlocks(dropNoiseBlocks(root))))
-  const images = extractImages(dropNoiseBlocks(root), baseUrl)
+  // 正文图靠 dropNoiseBlocks 去噪（nav 整块删，logo 一并没了），head 元数据再兜一层：
+  // SPA 的 body 里常常一张 <img> 都没有，但 og:image / 站点图标还在。
+  const images = mergeImages(
+    extractImages(dropNoiseBlocks(root), baseUrl),
+    metaImages(html, baseUrl),
+  )
 
   return { title, text, images }
 }
