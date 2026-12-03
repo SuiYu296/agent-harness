@@ -8,7 +8,7 @@
  *   - 跟随重定向，并把最终 URL 回给模型（短链、http→https 很常见）；
  *   - 非文本内容不硬解析，直接报「这是什么类型」，让模型换一个地址。
  */
-import { clampInt, failureText, sendRequest } from '../utils/index.ts'
+import { clampInt, clipLines, failureText, sendRequest } from '../utils/index.ts'
 import { TOOL_NAME } from './schema.ts'
 import { extractHtml, extractPlain } from './extract.ts'
 import type { FetchPayload, FetchRequest, WebFetchConfig } from './types.ts'
@@ -20,7 +20,7 @@ const MIN_CHARS = 500
 const MAX_CHARS = 20_000
 /** 大多数站点会拦没有 UA 的请求，给一个能看出是谁在抓的 UA。 */
 const DEFAULT_USER_AGENT = 'agent-harness/0.1 (CLI; +https://github.com)'
-/** 硬上限：再大的页面也不读进来，直接截断 */
+/** 硬上限：按实际读到的字节算，不信 content-length（分块传输没有，压缩响应给的是压缩后大小） */
 const HARD_LIMIT_BYTES = 4 * 1024 * 1024
 
 /**
@@ -69,7 +69,9 @@ function toPayload(
 
   const extracted = isHtml ? extractHtml(raw, url) : extractPlain(raw)
   const truncated = extracted.text.length > maxChars
-  const text = truncated ? extracted.text.slice(0, maxChars) : extracted.text
+  // 用 clipLines 而不是 slice：硬切可能把一句话劈成两半，clipLines 会回退到最近的
+  // 换行（只在超过 60% 位置时才回退），段落边界对模型更友好。
+  const text = truncated ? clipLines(extracted.text, maxChars) : extracted.text
 
   return {
     url,
@@ -82,6 +84,43 @@ function toPayload(
     contentDisposition,
     bytes,
   }
+}
+
+/**
+ * 按实际读到的字节数读 body，超上限立刻断流。
+ *
+ * 不能信 content-length：分块传输（chunked）根本没有这个头，压缩响应给的又是压缩后
+ * 的大小。这两种情况 declared 都会小到骗过检查，然后 response.text() 把整页一次性
+ * 读进内存 —— 4MB 上限形同虚设。所以自己数，超了就 cancel 掉连接再报错。
+ */
+async function readCapped(response: Response, limit: number): Promise<{ text: string; bytes: number }> {
+  const body = response.body
+  if (body === null) return { text: '', bytes: 0 }
+  const reader = body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > limit) {
+        await reader.cancel().catch(() => undefined)
+        throw new Error(`${TOOL_NAME} 页面太大（超过 ${Math.round(limit / 1024 / 1024)}MB 上限），已中断下载`)
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    merged.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  // 和 response.text() 保持一致：fetch 规范里 text() 就是 UTF-8 解码，不读 charset
+  return { text: new TextDecoder().decode(merged), bytes: total }
 }
 
 /** 抓一次网页。 */
@@ -149,10 +188,11 @@ export async function fetchPage(
     }
   }
 
+  // 声明值只用来早退，省一次白下载；真正的上限在 readCapped 里按实际字节卡。
   if (declared > HARD_LIMIT_BYTES) {
     throw new Error(`${TOOL_NAME} 页面太大（${Math.round(declared / 1024 / 1024)}MB），超过 4MB 上限`)
   }
 
-  const raw = await response.text()
-  return toPayload(finalUrl, contentType, raw, maxChars, contentDisposition, declared)
+  const { text: raw, bytes } = await readCapped(response, HARD_LIMIT_BYTES)
+  return toPayload(finalUrl, contentType, raw, maxChars, contentDisposition, bytes)
 }
