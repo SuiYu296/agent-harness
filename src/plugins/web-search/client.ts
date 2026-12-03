@@ -42,12 +42,28 @@ export function hasTavilyKey(config: WebSearchConfig = {}): boolean {
   return config.apiKey !== undefined && config.apiKey !== ''
 }
 
-function toHits(rows: readonly TavilyResult[]): SearchHit[] {
-  return rows.map((item) => ({
-    title: squash(item.title ?? '(无标题)', MAX_TITLE),
-    url: item.url ?? '',
-    snippet: squash(item.content ?? '', MAX_SNIPPET),
-  }))
+/**
+ * 转成模型能读的形状，同时做本地防线：空链接丢掉、同一地址只留第一条、最多 limit 条。
+ *
+ * Tavily 正常会按 max_results 返回，但不该把「上游守规矩」当成自己的保证：一旦它返回
+ * 超量、空 url 或重复项，这些会直接进上下文——模型还真可能引用一条空链接当来源。
+ * 夹紧后的 maxResults 之前只作为请求参数发出去，返回值这边没有对应裁剪。
+ */
+function toHits(rows: readonly TavilyResult[], limit: number): SearchHit[] {
+  const seen = new Set<string>()
+  const hits: SearchHit[] = []
+  for (const item of rows) {
+    const url = (item.url ?? '').trim()
+    if (url === '' || seen.has(url)) continue
+    seen.add(url)
+    hits.push({
+      title: squash(item.title ?? '(无标题)', MAX_TITLE),
+      url,
+      snippet: squash(item.content ?? '', MAX_SNIPPET),
+    })
+    if (hits.length >= limit) break
+  }
+  return hits
 }
 
 /**
@@ -108,6 +124,6 @@ export async function searchTavily(
   return {
     query: data.query ?? request.query,
     answer: squash(data.answer ?? '', MAX_ANSWER),
-    hits: toHits(data.results ?? []),
+    hits: toHits(data.results ?? [], maxResults),
   }
 }
