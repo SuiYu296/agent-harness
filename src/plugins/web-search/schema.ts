@@ -5,7 +5,7 @@
  * 不要动 client.ts，那里只管怎么发请求。
  */
 import type { ContentBlock } from '../../core/llm/types.ts'
-import type { JsonSchemaNode } from '../../core/tools/json-schema.ts'
+import type { ParameterSchemaSpec, ValueSchemaSpec } from '../../core/tools/schema.ts'
 import type { SearchPayload } from './types.ts'
 
 export const TOOL_NAME = 'web-search'
@@ -18,52 +18,53 @@ export const DESCRIPTION =
   '只想要某个站点的内容时，在 query 里写 site:域名。'
 
 /**
- * 入参 schema。
+ * 入参 schema（core 的参数 DSL，不是裸 JSON Schema）。
  *
- * 这里的类型是 Record<string, unknown> 而不是 JsonSchemaNode：core 把「模型侧参数」
- * 和「输出侧 schema」当两种东西（前者宽松、直接透传给厂商，后者严格校验规范输出），
- * minimum / maximum 只在前者合法。
+ * 走 defineTool 才有运行时校验：类型、必填、未知字段在这里说了算。
+ * 数值范围不写 minimum/maximum —— 这套 DSL 只认 type/enum/const，写了会在编译期
+ * 被 assertAuthorKeys 拒掉；范围写进 description 给模型看，真正的边界由 client
+ * 里的 clampInt 夹紧，不指望模型自觉。
  */
-export const PARAMETERS: Record<string, unknown> = {
-  type: 'object',
-  properties: {
-    query: {
-      type: 'string',
-      description: '搜索词，用自然语言描述要找什么，不要写成关键词堆砌',
-    },
-    max_results: {
-      type: 'integer',
-      minimum: 1,
-      maximum: 20,
-      description: '返回条数，默认 5，一般 3~5 够用',
-    },
+export const PARAMETERS = {
+  query: {
+    type: 'string',
+    required: true,
+    description: '搜索词，用自然语言描述要找什么，不要写成关键词堆砌',
   },
-  required: ['query'],
-  additionalProperties: false,
-}
+  max_results: {
+    type: 'integer',
+    description: '返回条数，1~20，默认 5，一般 3~5 够用；超出范围按边界处理',
+  },
+} satisfies ParameterSchemaSpec
 
-export const OUTPUT_SCHEMA: JsonSchemaNode = {
+/**
+ * 规范输出的 schema。
+ *
+ * 和入参一样用参数 DSL：requiredness 写在每个属性上，而不是顶层的 required 数组。
+ * core 会把这份 DSL 编译成裸 JSON Schema 去校验 execute 的返回值，
+ * 所以这里改一个字段，渲染和校验会同时跟着变。
+ */
+export const OUTPUT_SCHEMA = {
   type: 'object',
+  additionalProperties: false,
   properties: {
-    query: { type: 'string' },
-    answer: { type: 'string' },
+    query: { type: 'string', required: true },
+    answer: { type: 'string', required: true },
     hits: {
       type: 'array',
+      required: true,
       items: {
         type: 'object',
-        properties: {
-          title: { type: 'string' },
-          url: { type: 'string' },
-          snippet: { type: 'string' },
-        },
-        required: ['title', 'url', 'snippet'],
         additionalProperties: false,
+        properties: {
+          title: { type: 'string', required: true },
+          url: { type: 'string', required: true },
+          snippet: { type: 'string', required: true },
+        },
       },
     },
   },
-  required: ['query', 'answer', 'hits'],
-  additionalProperties: false,
-}
+} satisfies ValueSchemaSpec
 
 /**
  * 把规范输出渲染成模型读的那段文字。

@@ -30,9 +30,10 @@ plugins/
   utils/                跨插件共用的纯函数，不放业务逻辑
     http.ts             统一请求壳 sendRequest：超时/取消/连不上分三类抛
     text.ts             压缩空白、按行截断
+    args.ts             数值入参夹紧 clampInt（schema DSL 不支持范围）
 ```
 
-## 三条约定
+## 五条约定
 
 1. **出口唯一**：每个插件目录必须有 `index.ts`，外部（`app/tui/runtime.ts`）只从
    `plugins/<name>/index.ts` 引入。内部文件怎么拆、以后怎么改，上层不用知道。
@@ -48,6 +49,12 @@ plugins/
 
 4. **插件不读环境变量**：要 key 的工具在签名上收 `config`（如 `createWebSearchTool({ apiKey })`），
    由 `app/tui/runtime.ts` 从 `app/config.ts` 读好后传进来。这样 `plugins/` 不依赖 `app/`。
+
+5. **工具定义一律用 `defineTool`**：core 的入参校验（`validateArgs`）只挂在
+   `defineTool` 生成的 `execute` 上，手写的 `ToolDefinition` 在框架眼里没有任何入参约束
+   —— 模型给错类型、漏必填、传畸形 JSON 都会原样穿到 client。数值范围在这套 schema DSL
+   里没有 `minimum`/`maximum`（编译期会被 `assertAuthorKeys` 拒掉），所以范围写进
+   `description` 给模型看，真正的边界用 `utils` 的 `clampInt()` 在使用点夹紧。
 
 ## 加一个工具要动哪里
 

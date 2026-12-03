@@ -8,13 +8,16 @@
  *   - 跟随重定向，并把最终 URL 回给模型（短链、http→https 很常见）；
  *   - 非文本内容不硬解析，直接报「这是什么类型」，让模型换一个地址。
  */
-import { failureText, sendRequest } from '../utils/index.ts'
+import { clampInt, failureText, sendRequest } from '../utils/index.ts'
 import { TOOL_NAME } from './schema.ts'
 import { extractHtml, extractPlain } from './extract.ts'
 import type { FetchPayload, FetchRequest, WebFetchConfig } from './types.ts'
 
 const DEFAULT_TIMEOUT_MS = 15_000
 const DEFAULT_MAX_CHARS = 4_000
+/** 入参边界：和 schema 的 description 保持一致，模型越界就在这里夹紧。 */
+const MIN_CHARS = 500
+const MAX_CHARS = 20_000
 /** 大多数站点会拦没有 UA 的请求，给一个能看出是谁在抓的 UA。 */
 const DEFAULT_USER_AGENT = 'agent-harness/0.1 (CLI; +https://github.com)'
 /** 硬上限：再大的页面也不读进来，直接截断 */
@@ -89,7 +92,7 @@ export async function fetchPage(
 ): Promise<FetchPayload> {
   const target = parseUrl(request.url)
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const maxChars = request.maxChars ?? config.defaultMaxChars ?? DEFAULT_MAX_CHARS
+  const maxChars = clampInt(request.maxChars, MIN_CHARS, MAX_CHARS, config.defaultMaxChars ?? DEFAULT_MAX_CHARS)
 
   const response = await sendRequest(
     target,

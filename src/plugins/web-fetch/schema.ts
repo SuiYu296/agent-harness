@@ -5,7 +5,7 @@
  * 「什么时候该抓页面」写在这里，而不是散在代码注释里。
  */
 import type { ContentBlock } from '../../core/llm/types.ts'
-import type { JsonSchemaNode } from '../../core/tools/json-schema.ts'
+import type { ParameterSchemaSpec, ValueSchemaSpec } from '../../core/tools/schema.ts'
 import type { FetchPayload } from './types.ts'
 
 export const TOOL_NAME = 'web-fetch'
@@ -18,51 +18,47 @@ export const DESCRIPTION =
   'false 表示服务端设了 attachment、点开就是下载。' +
   '用户问「能不能直接打开」时先抓一下那条地址看 inline，不要按 .jpg 后缀猜。'
 
-/** 入参是宽松类型（core 直接透传给厂商），所以可以写 minimum/maximum。 */
-export const PARAMETERS: Record<string, unknown> = {
-  type: 'object',
-  properties: {
-    url: {
-      type: 'string',
-      description: '要抓取的完整地址，必须带 http:// 或 https://',
-    },
-    max_chars: {
-      type: 'integer',
-      minimum: 500,
-      maximum: 20000,
-      description: '正文最多保留多少字，默认 4000；只想知道大意就调小',
-    },
+/**
+ * 入参 schema（core 的参数 DSL，不是裸 JSON Schema）。
+ *
+ * 走 defineTool 才有运行时校验；数值范围不写 minimum/maximum —— 这套 DSL 只认
+ * type/enum/const，写了会在编译期被拒。范围写进 description 给模型看，真正的
+ * 边界由 client 的 clampInt 夹紧：负数会让 slice(0, -1) 悄悄吃掉最后一个字，
+ * 非数字会让截断判断恒假、把整页正文塞进上下文。
+ */
+export const PARAMETERS = {
+  url: {
+    type: 'string',
+    required: true,
+    description: '要抓取的完整地址，必须带 http:// 或 https://',
   },
-  required: ['url'],
-  additionalProperties: false,
-}
+  max_chars: {
+    type: 'integer',
+    description: '正文最多保留多少字，500~20000，默认 4000；只想知道大意就调小',
+  },
+} satisfies ParameterSchemaSpec
 
-export const OUTPUT_SCHEMA: JsonSchemaNode = {
+/**
+ * 规范输出的 schema。
+ *
+ * inline / contentDisposition 是必填而不是可选：模型回答「点开会不会下载」
+ * 只能靠这两个字段，缺了就会退回按后缀猜。
+ */
+export const OUTPUT_SCHEMA = {
   type: 'object',
-  properties: {
-    url: { type: 'string' },
-    title: { type: 'string' },
-    text: { type: 'string' },
-    images: { type: 'array', items: { type: 'string' } },
-    truncated: { type: 'boolean' },
-    contentType: { type: 'string' },
-    inline: { type: 'boolean' },
-    contentDisposition: { type: 'string' },
-    bytes: { type: 'integer' },
-  },
-  required: [
-    'url',
-    'title',
-    'text',
-    'images',
-    'truncated',
-    'contentType',
-    'inline',
-    'contentDisposition',
-    'bytes',
-  ],
   additionalProperties: false,
-}
+  properties: {
+    url: { type: 'string', required: true },
+    title: { type: 'string', required: true },
+    text: { type: 'string', required: true },
+    images: { type: 'array', items: { type: 'string' }, required: true },
+    truncated: { type: 'boolean', required: true },
+    contentType: { type: 'string', required: true },
+    inline: { type: 'boolean', required: true },
+    contentDisposition: { type: 'string', required: true },
+    bytes: { type: 'integer', required: true },
+  },
+} satisfies ValueSchemaSpec
 
 /** 把字节数写成模型和人都能读的短形式。 */
 function sizeText(bytes: number): string {

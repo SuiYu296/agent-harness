@@ -9,13 +9,16 @@
  * 不读环境变量：key 由装配层从 app/config 取好后传进来（见 createWebSearchTool），
  * 这样 plugins 层不依赖 app 层，工具可以脱离这个 TUI 单独使用。
  */
-import { failureText, sendRequest, squash } from '../utils/index.ts'
+import { clampInt, failureText, sendRequest, squash } from '../utils/index.ts'
 import { TOOL_NAME } from './schema.ts'
 import type { SearchHit, SearchPayload, SearchRequest, WebSearchConfig } from './types.ts'
 
 const ENDPOINT = 'https://api.tavily.com/search'
 const DEFAULT_TIMEOUT_MS = 20_000
 const DEFAULT_MAX_RESULTS = 5
+/** 入参边界：和 schema 的 description 保持一致，模型越界就在这里夹紧。 */
+const MIN_RESULTS = 1
+const MAX_RESULTS = 20
 
 /** 裁剪上限：标题短、摘要在中、综合答案最长。 */
 const MAX_TITLE = 200
@@ -59,7 +62,7 @@ export async function searchTavily(
   signal: AbortSignal | undefined,
 ): Promise<SearchPayload> {
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const maxResults = request.maxResults ?? config.defaultMaxResults ?? DEFAULT_MAX_RESULTS
+  const maxResults = clampInt(request.maxResults, MIN_RESULTS, MAX_RESULTS, config.defaultMaxResults ?? DEFAULT_MAX_RESULTS)
   const apiKey = config.apiKey ?? ''
   // 正常路径不会走到这里：没有 key 时装配层根本不注册这个工具。
   // 留一条明确报错，方便有人绕过装配层直接调 client。
