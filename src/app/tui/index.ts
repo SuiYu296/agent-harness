@@ -326,6 +326,14 @@ async function main(): Promise<void> {
         }
         flushBuffer()
         process.stdout.write(`\n\n  ${dim('本轮完成')} ${dim(`· ${parts.join(' · ')}`)}\n`)
+        if (report.truncated) {
+          // 被截断时正文可能一个字都没出来，必须明说，否则用户以为模型就回了这么多
+          process.stdout.write(
+            `\n  ${red('⚠ 本轮输出撞到 token 上限被截断')}\n` +
+              `  ${dim(`已用 ${report.usage.output} tokens。接着说「继续」，会从断点往下写；`)}\n` +
+              `  ${dim('要一次写完，启动前设大额度：export DSH_MAX_TOKENS=32768')}\n`,
+          )
+        }
       } catch (error) {
         flushBuffer()
         const message = (error as Error)?.message ?? String(error)

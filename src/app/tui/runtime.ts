@@ -34,7 +34,10 @@ import { findPresetFile, pickPreset, readPresetTable } from '../preset.ts'
 import { installBehaviorPrompt } from './prompt.ts'
 
 const BOOT_DELAY_MS = 400
-const MAX_TOKENS = 4096
+// 输出额度。原来的 4096 太小：写长文时模型先把额度花在推理上，
+// 正文一个 token 都没轮到就 max-tokens 收场。16k 够一次写完三五千字，
+// 真不够的场次用 DSH_MAX_TOKENS 覆盖。
+const MAX_TOKENS = Number.parseInt(process.env['DSH_MAX_TOKENS'] ?? '', 10) || 16_384
 
 /**
  * preset 里写的插件名 → 真正的插件类。presets.yml 只认识字符串，
@@ -79,6 +82,8 @@ export interface TurnReport {
   chars: number
   calls: number
   aborted: boolean
+  /** 模型把输出额度用尽被截断（turn/end 的 reason 是 max-tokens） */
+  truncated: boolean
   usage: { input: number; output: number }
 }
 
@@ -260,6 +265,23 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
     }
   }
 
+  /**
+   * 本轮是否被输出上限截断。只看 fromSeq 之后新增的事件：
+   * 会话里每条 turn/end 都带 reason，max-tokens 是「额度用尽」。
+   * 不判断这个的话，界面上只会出现一堆工具调用然后「本轮完成」，
+   * 用户完全看不出来正文压根没开始写。
+   */
+  const turnHitMaxTokens = (fromSeq: number): boolean => {
+    const total = handle.agent.session.seq
+    for (let seq = fromSeq; seq < total; seq++) {
+      const event = handle.agent.session.eventAt(seq as never) as
+        | { type?: string; data?: { reason?: { kind?: string } } }
+        | undefined
+      if (event?.type === 'turn/end' && event.data?.reason?.kind === 'max-tokens') return true
+    }
+    return false
+  }
+
   ctx.on('agent/error', ({ agent, error }) => {
     if (agent !== handle.agent) return
     hooks.onNotice(`模型报错：${(error as Error)?.message ?? String(error)}`)
@@ -341,6 +363,8 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
       aborted = false
       usageIn = 0
       usageOut = 0
+      // 记下起点，跑完后只扫这一段新增事件，免得把上一轮的截断算到这一轮头上
+      const fromSeq = handle.agent.session.seq
       const started = Date.now()
       try {
         handle.agent.followup(
@@ -364,6 +388,7 @@ export async function createRuntime(hooks: RuntimeHooks, options: RuntimeOptions
         chars,
         calls,
         aborted,
+        truncated: turnHitMaxTokens(fromSeq),
         usage: { input: usageIn, output: usageOut },
       }
     },
