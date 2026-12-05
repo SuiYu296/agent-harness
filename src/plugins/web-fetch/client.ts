@@ -57,6 +57,60 @@ function parseUrl(raw: string): URL {
   return url
 }
 
+/**
+ * 把缓存里那份「按 MAX_CHARS 截断过」的结果，按本次请求的 max_chars 再截一次。
+ *
+ * clipLines 是幂等的：已经短于 maxChars 时原样返回，长于时回退到最近的换行。
+ * 注意不能只看 text.length 判断 truncated —— 缓存那份可能是 20000 字的截断版。
+ */
+function retruncate(payload: FetchPayload, maxChars: number): FetchPayload {
+  if (payload.text.length <= maxChars) return payload
+  return { ...payload, text: clipLines(payload.text, maxChars), truncated: true }
+}
+
+/**
+ * 主机名是否指向本机或内网。
+ *
+ * 只看字面量，不做 DNS 解析 —— 「域名解析到内网」这种 DNS 重绑定管不了，
+ * 但网页跳转这种最常见的诱导能挡住。IPv6 的 hostname 带方括号，先剥掉。
+ */
+export function isPrivateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (host === 'localhost' || host.endsWith('.localhost')) return true
+
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (v4 !== null) {
+    const first = Number(v4[1])
+    const second = Number(v4[2])
+    if (first === 0 || first === 10 || first === 127) return true
+    if (first === 172 && second >= 16 && second <= 31) return true
+    if (first === 192 && second === 168) return true
+    if (first === 169 && second === 254) return true
+    return false
+  }
+
+  if (host === '::1' || host === '::') return true
+  if (/^f[cd][0-9a-f]{2}:/.test(host)) return true
+  if (/^fe[89ab][0-9a-f]:/.test(host)) return true
+  return false
+}
+
+/**
+ * 重定向的落点是否该拒绝。返回原因字符串表示拒绝，undefined 表示放行。
+ *
+ * 只拦「公网 -> 内网」的跨段：用户自己写 127.0.0.1 说明他知道自己在抓什么，
+ * 而一个公网页面把你跳到 169.254.169.254 是另一回事。协议同样复核一次。
+ */
+export function redirectRisk(from: URL, to: URL): string | undefined {
+  if (to.protocol !== 'http:' && to.protocol !== 'https:') {
+    return `重定向到不支持的协议（${to.protocol}），只允许 http/https：${to.href}`
+  }
+  if (isPrivateHost(to.hostname) && !isPrivateHost(from.hostname)) {
+    return `重定向到内网地址，已拒绝：${to.href}（起始地址 ${from.href}）`
+  }
+  return undefined
+}
+
 /** 按 content-type 决定怎么抽正文；不是文本就直接失败。 */
 function toPayload(
   url: string,
@@ -193,12 +247,15 @@ export async function fetchPage(
   signal: AbortSignal | undefined,
 ): Promise<FetchPayload> {
   const target = parseUrl(request.url)
-  const cacheTtlMs = config.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
-  const cached = CACHE.get(target.href, cacheTtlMs)
-  if (cached !== undefined) return cached
-
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const maxChars = clampInt(request.maxChars, MIN_CHARS, MAX_CHARS, config.defaultMaxChars ?? DEFAULT_MAX_CHARS)
+
+  // 缓存按 URL 只存一条，存的是按 MAX_CHARS 截断过的版本；命中后必须按本次请求再截一次。
+  // 直接把缓存结果返回会串味：先抓 500 字、再要 20000 字，60 秒内拿到的还是那份 500 字，
+  // 而且 truncated 也跟着错，模型会以为全文就这么长。
+  const cacheTtlMs = config.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
+  const cached = CACHE.get(target.href, cacheTtlMs)
+  if (cached !== undefined) return retruncate(cached, maxChars)
 
   const response = await sendRequestWithRetry(
     target,
@@ -237,6 +294,12 @@ export async function fetchPage(
   const contentType = response.headers.get('content-type') ?? ''
   const contentDisposition = response.headers.get('content-disposition') ?? ''
   const finalUrl = response.url === '' ? target.href : response.url
+  // 重定向是页面内容能间接控制的一条路：入参只校验了协议，跟随后没有人再看落点。
+  // 只拦「公网 -> 内网」这一跨，本地直接抓 127.0.0.1 的用法不受影响。
+  if (finalUrl !== target.href) {
+    const risk = redirectRisk(target, new URL(finalUrl))
+    if (risk !== undefined) throw new Error(`${TOOL_NAME} ${risk}`)
+  }
   const declared = Number(response.headers.get('content-length') ?? '0')
 
   // 图片/音视频不读 body：几 MB 二进制对模型没用，而且读了也只会在提取阶段被删光。
@@ -267,7 +330,8 @@ export async function fetchPage(
   }
 
   const { bytes: rawBytes, size } = await readCapped(response, HARD_LIMIT_BYTES)
-  const payload = toPayload(finalUrl, contentType, decodeBody(rawBytes, contentType), maxChars, contentDisposition, size)
-  CACHE.set(target.href, payload, cacheTtlMs)
-  return payload
+  // 存到上限，而不是存成本次请求的长度：否则同一地址换个 max_chars 就得重新下载。
+  const full = toPayload(finalUrl, contentType, decodeBody(rawBytes, contentType), MAX_CHARS, contentDisposition, size)
+  CACHE.set(target.href, full, cacheTtlMs)
+  return retruncate(full, maxChars)
 }
