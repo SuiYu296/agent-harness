@@ -105,9 +105,6 @@ const PASTE_END = '[201~'
 const PASTE_ON = '\x1b[?2004h'
 const PASTE_OFF = '\x1b[?2004l'
 
-/** 超过这个字符数就只画摘要：一行编辑器装不下，逐字回显会把屏幕刷成残影 */
-const COMPACT_AFTER = 400
-
 export function createLineEditor(options: LineEditorOptions): LineEditor {
   const stdin = process.stdin
   const stdout = process.stdout
@@ -145,32 +142,64 @@ export function createLineEditor(options: LineEditorOptions): LineEditor {
     leftRow = 0
   }
 
-  const compactView = (length: number): string =>
-    `[长文本 ${length} 字 · 回车发送 · Ctrl+U 清空]`
+  /** 按终端宽度把内容切成视觉行，第一行带提示符宽度。 */
+  const buildRows = (cols: number): { start: number; end: number; width: number }[] => {
+    const rows: { start: number; end: number; width: number }[] = []
+    let start = 0
+    let width = options.promptWidth
+    for (let i = 0; i < chars.length; i++) {
+      const w = codePointWidth(chars[i].codePointAt(0) ?? 32)
+      // 放不下就折行；i > start 保证「单字符比整行还宽」时不会原地打转
+      if (width + w > cols && i > start) {
+        rows.push({ start, end: i, width })
+        start = i
+        width = 0
+      }
+      width += w
+    }
+    rows.push({ start, end: chars.length, width })
+    return rows
+  }
 
   const render = (): void => {
     if (busy || !interactive) return
     const cols = columns()
-    // 一行编辑器画不下成段的提示词：几千字会折成几十行，重绘时 erase 只清得动
-    // 当前屏，滚出屏幕的行拉不回来，屏幕就叠出一串残影。超长时只画摘要，
-    // 内容仍完整留在 chars 里，回车照发。
-    const compact = chars.length > COMPACT_AFTER
-    const line = compact ? compactView(chars.length) : chars.join('')
-    const before = compact ? line : chars.slice(0, cursor).join('')
-    const totalCols = options.promptWidth + displayWidth(line)
-    const cursorCols = options.promptWidth + displayWidth(before)
-    const totalRows = Math.floor(totalCols / cols)
-    const cursorRow = Math.floor(cursorCols / cols)
+    const rows = buildRows(cols)
+
+    // 光标落在第几个视觉行
+    let cursorRow = 0
+    for (let r = 0; r < rows.length; r++) {
+      if (cursor >= rows[r].start) cursorRow = r
+    }
+
+    // 输入框最多占「屏幕高度减两行」：超了就开窗，只画光标附近的一段。
+    // 这是残影的根因所在 —— 整段几千字折成几十行后超出屏幕，erase 的
+    // 相对上移退不回已经滚出去的行，每重绘一次就叠一份旧内容上去。
+    const maxRows = Math.max(2, (stdout.rows ?? 24) - 2)
+    const windowTop =
+      rows.length > maxRows
+        ? Math.min(Math.max(0, cursorRow - maxRows + 1), rows.length - maxRows)
+        : 0
+    const visible = rows.slice(windowTop, windowTop + maxRows)
 
     erase()
-    let out = `${options.promptText}${line}`
-    if (totalRows > cursorRow) out += `\x1b[${totalRows - cursorRow}A`
+    let out = ''
+    for (let i = 0; i < visible.length; i++) {
+      const row = visible[i]
+      if (i > 0) out += '\r\n'
+      // 头部被窗口截掉时不画提示符，免得让人以为这就是内容的第一行
+      if (windowTop === 0 && i === 0) out += options.promptText
+      out += chars.slice(row.start, row.end).join('')
+    }
+    const back = windowTop + visible.length - 1 - cursorRow
+    if (back > 0) out += `\x1b[${back}A`
     out += '\r'
-    const col = cursorCols % cols
+    const offset = cursorRow === 0 ? options.promptWidth : 0
+    const col = (offset + displayWidth(chars.slice(rows[cursorRow].start, cursor).join(''))) % cols
     if (col > 0) out += `\x1b[${col}C`
     stdout.write(out)
     rendered = true
-    leftRow = cursorRow
+    leftRow = visible.length - 1
   }
 
   const reset = (): void => {
