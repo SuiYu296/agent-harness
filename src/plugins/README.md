@@ -45,7 +45,8 @@ plugins/
 3. **跨插件的东西只放 utils**：压缩空白、截断、超时合并、失败响应体读取，以及
    `sendRequest()` 这个统一请求壳（超时 / 取消 / 连不上三类分清楚再抛，文案由插件给）。
    状态码的解释留在各插件里——401 对搜索是 key 不对、对抓取是被站点拒绝，不能统一。
-   工具自己不做重试与缓存，那是装配层的策略。
+   重试统一走 `sendRequestWithRetry`（跨插件、可配置预算），缓存按业务自己管
+   （如 web-fetch 的按 URL 缓存），两者都在调用点显式传参，没有隐式全局开关。
 
 4. **插件不读环境变量**：要 key 的工具在签名上收 `config`（如 `createWebSearchTool({ apiKey })`），
    由 `app/tui/runtime.ts` 从 `app/config.ts` 读好后传进来。这样 `plugins/` 不依赖 `app/`。
