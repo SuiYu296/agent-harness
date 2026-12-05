@@ -92,6 +92,19 @@ const KEY = {
   carriage: 0x0d,
 } as const
 
+/**
+ * bracketed paste 的起止标记（不含前导 ESC）。
+ *
+ * 不开这个模式，终端粘贴时把整段文字原样送进来，里面的换行和「用户按了回车」
+ * 长得一模一样 —— 一段多行提示词只会发出第一行，后面全部丢掉。
+ * 开启后终端会用 ESC[200~ … ESC[201~ 把粘贴内容包起来，这段区间里的换行
+ * 就可以当普通文本处理了。老终端不认这个序列，只是不生效，不影响正常输入。
+ */
+const PASTE_START = '[200~'
+const PASTE_END = '[201~'
+const PASTE_ON = '\x1b[?2004h'
+const PASTE_OFF = '\x1b[?2004l'
+
 export function createLineEditor(options: LineEditorOptions): LineEditor {
   const stdin = process.stdin
   const stdout = process.stdout
@@ -285,6 +298,8 @@ export function createLineEditor(options: LineEditorOptions): LineEditor {
   }
 
   let pipeBuffer = ''
+  /** 正在接收一段粘贴内容（位于 ESC[200~ 与 ESC[201~ 之间） */
+  let pasting = false
 
   const onData = (chunk: string | Buffer): void => {
     if (closed) return
@@ -316,6 +331,15 @@ export function createLineEditor(options: LineEditorOptions): LineEditor {
         const match = /^\[[0-9;?]*[A-Za-z~]/.exec(rest)
         if (match !== null) {
           index += 1 + match[0].length
+          // 粘贴起止标记先认：这两个不是按键，是终端给内容打的括号
+          if (match[0] === PASTE_START) {
+            pasting = true
+            continue
+          }
+          if (match[0] === PASTE_END) {
+            pasting = false
+            continue
+          }
           if (!busy) handleEscape(match[0])
           continue
         }
@@ -340,6 +364,12 @@ export function createLineEditor(options: LineEditorOptions): LineEditor {
 
       if (code < 32 || code === 0x7f || code === 0x08) {
         index += 1
+        // 粘贴内容里的换行与制表：单行编辑器装不下，压成空格接着输入。
+        // 这里绝不能走 submit —— 走了就等于「粘贴只进第一行」。
+        if (pasting && (code === KEY.carriage || code === KEY.newline || code === 0x09)) {
+          if (!busy) insert(' ')
+          continue
+        }
         // 忙时只放行 Ctrl+C（Esc 已在上面处理），别的控制键一概不动
         if (busy) {
           if (code === KEY.ctrlC) options.onInterrupt()
@@ -378,7 +408,10 @@ export function createLineEditor(options: LineEditorOptions): LineEditor {
     if (!busy) render()
   }
 
-  if (interactive) stdin.setRawMode(true)
+  if (interactive) {
+    stdin.setRawMode(true)
+    stdout.write(PASTE_ON)
+  }
   stdin.resume()
   stdin.setEncoding('utf8')
   stdin.on('data', onData)
@@ -410,7 +443,10 @@ export function createLineEditor(options: LineEditorOptions): LineEditor {
       if (escTimer !== undefined) clearTimeout(escTimer)
       stdin.off('data', onData)
       stdout.off('resize', onResize)
-      if (interactive) stdin.setRawMode(false)
+      if (interactive) {
+        stdout.write(PASTE_OFF)
+        stdin.setRawMode(false)
+      }
       stdin.pause()
     },
   }
