@@ -105,6 +105,9 @@ const PASTE_END = '[201~'
 const PASTE_ON = '\x1b[?2004h'
 const PASTE_OFF = '\x1b[?2004l'
 
+/** 超过这个字符数就只画摘要：一行编辑器装不下，逐字回显会把屏幕刷成残影 */
+const COMPACT_AFTER = 400
+
 export function createLineEditor(options: LineEditorOptions): LineEditor {
   const stdin = process.stdin
   const stdout = process.stdout
@@ -142,11 +145,18 @@ export function createLineEditor(options: LineEditorOptions): LineEditor {
     leftRow = 0
   }
 
+  const compactView = (length: number): string =>
+    `[长文本 ${length} 字 · 回车发送 · Ctrl+U 清空]`
+
   const render = (): void => {
     if (busy || !interactive) return
     const cols = columns()
-    const line = chars.join('')
-    const before = chars.slice(0, cursor).join('')
+    // 一行编辑器画不下成段的提示词：几千字会折成几十行，重绘时 erase 只清得动
+    // 当前屏，滚出屏幕的行拉不回来，屏幕就叠出一串残影。超长时只画摘要，
+    // 内容仍完整留在 chars 里，回车照发。
+    const compact = chars.length > COMPACT_AFTER
+    const line = compact ? compactView(chars.length) : chars.join('')
+    const before = compact ? line : chars.slice(0, cursor).join('')
     const totalCols = options.promptWidth + displayWidth(line)
     const cursorCols = options.promptWidth + displayWidth(before)
     const totalRows = Math.floor(totalCols / cols)
@@ -300,6 +310,8 @@ export function createLineEditor(options: LineEditorOptions): LineEditor {
   let pipeBuffer = ''
   /** 正在接收一段粘贴内容（位于 ESC[200~ 与 ESC[201~ 之间） */
   let pasting = false
+  /** 本批 data 判定为整段粘贴（终端不支持 bracketed paste 时的兜底） */
+  let pasteChunk = false
 
   const onData = (chunk: string | Buffer): void => {
     if (closed) return
@@ -321,6 +333,10 @@ export function createLineEditor(options: LineEditorOptions): LineEditor {
       return
     }
     let index = 0
+    // 兜底：终端不发 ESC[200~（PuTTY、部分 SSH 客户端）时，一段粘贴会作为
+    // 一个 data 事件整块进来，特征是「长 + 带换行」。这里整批按粘贴处理，
+    // 否则后面的换行会被当成回车，只发出第一行、其余全被 busy 丢掉。
+    pasteChunk = text.length >= 200 && /[\r\n]/.test(text)
     while (index < text.length) {
       const char = text[index]
       const code = char.charCodeAt(0)
@@ -366,7 +382,7 @@ export function createLineEditor(options: LineEditorOptions): LineEditor {
         index += 1
         // 粘贴内容里的换行与制表：单行编辑器装不下，压成空格接着输入。
         // 这里绝不能走 submit —— 走了就等于「粘贴只进第一行」。
-        if (pasting && (code === KEY.carriage || code === KEY.newline || code === 0x09)) {
+        if ((pasting || pasteChunk) && (code === KEY.carriage || code === KEY.newline || code === 0x09)) {
           if (!busy) insert(' ')
           continue
         }
@@ -397,6 +413,7 @@ export function createLineEditor(options: LineEditorOptions): LineEditor {
       }
       if (run !== '') insert(run)
     }
+    pasteChunk = false
     // 这一批最后一个字符也要画出来，否则要等下一次按键才显示
     if (pending) {
       pending = false
