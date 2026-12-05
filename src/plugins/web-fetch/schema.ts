@@ -60,6 +60,9 @@ export const OUTPUT_SCHEMA = {
     inline: { type: 'boolean', required: true },
     contentDisposition: { type: 'string', required: true },
     bytes: { type: 'integer', required: true },
+    published: { type: 'string', required: true },
+    author: { type: 'string', required: true },
+    canonical: { type: 'string', required: true },
   },
 } satisfies ValueSchemaSpec
 
@@ -95,6 +98,12 @@ export function renderWebFetch(_args: unknown, value: unknown): ContentBlock[] {
   }
 
   if (payload.title !== '') head.push(`标题：${payload.title}`)
+  if (payload.published !== '') head.push(`发布：${payload.published}`)
+  if (payload.author !== '') head.push(`作者：${payload.author}`)
+  // canonical 和请求地址相同时不用重复一遍，只有短链跳转、带参数等情况才值得说
+  if (payload.canonical !== '' && payload.canonical !== payload.url) {
+    head.push(`规范地址：${payload.canonical}`)
+  }
   if (payload.truncated) head.push(`（正文已截断到 ${payload.text.length} 字，需要更多可调大 max_chars）`)
 
   // 图片放在正文前面：模型回答时常常只读开头，放后面容易被忽略。

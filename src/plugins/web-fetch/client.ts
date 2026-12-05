@@ -8,7 +8,8 @@
  *   - 跟随重定向，并把最终 URL 回给模型（短链、http→https 很常见）；
  *   - 非文本内容不硬解析，直接报「这是什么类型」，让模型换一个地址。
  */
-import { clampInt, clipLines, failureText, sendRequest } from '../utils/index.ts'
+import { clampInt, clipLines, failureText, sendRequestWithRetry } from '../utils/index.ts'
+import { createFetchCache } from './cache.ts'
 import { TOOL_NAME } from './schema.ts'
 import { extractHtml, extractPlain } from './extract.ts'
 import type { FetchPayload, FetchRequest, WebFetchConfig } from './types.ts'
@@ -22,6 +23,12 @@ const MAX_CHARS = 20_000
 const DEFAULT_USER_AGENT = 'agent-harness/0.1 (CLI; +https://github.com)'
 /** 硬上限：按实际读到的字节算，不信 content-length（分块传输没有，压缩响应给的是压缩后大小） */
 const HARD_LIMIT_BYTES = 4 * 1024 * 1024
+
+/** 同 URL 的默认缓存时长：够覆盖一轮追问，又不至于一直拿到旧页面。 */
+const DEFAULT_CACHE_TTL_MS = 60_000
+
+/** 进程内缓存实例；抓取是短时行为，模块级共享就够。 */
+const CACHE = createFetchCache()
 
 /**
  * 图片、音频、视频。
@@ -78,6 +85,9 @@ function toPayload(
     title: extracted.title,
     text: text === '' ? '（页面没有可读正文，可能是纯框架页或需要登录）' : text,
     images: extracted.images,
+    published: extracted.meta.published,
+    author: extracted.meta.author,
+    canonical: extracted.meta.canonical,
     truncated,
     contentType: type === '' ? '(未声明)' : type,
     inline: !/attachment/i.test(contentDisposition),
@@ -93,9 +103,9 @@ function toPayload(
  * 的大小。这两种情况 declared 都会小到骗过检查，然后 response.text() 把整页一次性
  * 读进内存 —— 4MB 上限形同虚设。所以自己数，超了就 cancel 掉连接再报错。
  */
-async function readCapped(response: Response, limit: number): Promise<{ text: string; bytes: number }> {
+async function readCapped(response: Response, limit: number): Promise<{ bytes: Uint8Array; size: number }> {
   const body = response.body
-  if (body === null) return { text: '', bytes: 0 }
+  if (body === null) return { bytes: new Uint8Array(0), size: 0 }
   const reader = body.getReader()
   const chunks: Uint8Array[] = []
   let total = 0
@@ -119,8 +129,61 @@ async function readCapped(response: Response, limit: number): Promise<{ text: st
     merged.set(chunk, offset)
     offset += chunk.byteLength
   }
-  // 和 response.text() 保持一致：fetch 规范里 text() 就是 UTF-8 解码，不读 charset
-  return { text: new TextDecoder().decode(merged), bytes: total }
+  return { bytes: merged, size: total }
+}
+
+/**
+ * 从 content-type 里取 charset，取不到给空串。
+ */
+function charsetFromContentType(contentType: string): string {
+  const match = /charset\s*=\s*["']?([^"';\s]+)["']?/i.exec(contentType)
+  return match?.[1]?.trim() ?? ''
+}
+
+/** BOM 优先级最高：有 BOM 就是它，别的声明都可能是错的。 */
+function charsetFromBom(bytes: Uint8Array): string {
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return 'utf-8'
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return 'utf-16le'
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return 'utf-16be'
+  return ''
+}
+
+/**
+ * 在前 2KB 里找 <meta charset>。
+ *
+ * 用 latin1 解：单字节映射不会因为截断多字节字符而抛错，而标签本身在任何编码里
+ * 都是同一批 ASCII 字节，足够读出声明。
+ */
+function charsetFromMeta(bytes: Uint8Array): string {
+  const head = new TextDecoder('latin1').decode(bytes.subarray(0, 2048))
+  const direct = /<meta\b[^>]*\bcharset\s*=\s*["']?([^"'>\s;]+)/i.exec(head)
+  if (direct?.[1] !== undefined) return direct[1]
+  const equiv = /<meta\b[^>]*http-equiv\s*=\s*["']?content-type["']?[^>]*content\s*=\s*["'][^"']*charset\s*=\s*([^"'\s;]+)/i.exec(head)
+  return equiv?.[1] ?? ''
+}
+
+/**
+ * 按「BOM > header > meta > utf-8」解码响应体。
+ *
+ * 以前固定 utf-8，GBK/Big5 站点整页乱码。Node 的 TextDecoder 原生支持
+ * gbk / gb18030 / big5 / shift_jis / euc-kr，不需要 iconv。
+ * 未知 label 或解码失败时退回 utf-8，不让一个坏声明把页面废掉。
+ */
+function decodeBody(bytes: Uint8Array, contentType: string): string {
+  const candidates = [
+    charsetFromBom(bytes),
+    charsetFromContentType(contentType),
+    charsetFromMeta(bytes),
+  ]
+  for (const label of candidates) {
+    if (label === '') continue
+    try {
+      return new TextDecoder(label).decode(bytes)
+    } catch {
+      // 站点写了个不存在的 charset，继续试下一个
+    }
+  }
+  return new TextDecoder('utf-8').decode(bytes)
 }
 
 /** 抓一次网页。 */
@@ -130,10 +193,14 @@ export async function fetchPage(
   signal: AbortSignal | undefined,
 ): Promise<FetchPayload> {
   const target = parseUrl(request.url)
+  const cacheTtlMs = config.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
+  const cached = CACHE.get(target.href, cacheTtlMs)
+  if (cached !== undefined) return cached
+
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const maxChars = clampInt(request.maxChars, MIN_CHARS, MAX_CHARS, config.defaultMaxChars ?? DEFAULT_MAX_CHARS)
 
-  const response = await sendRequest(
+  const response = await sendRequestWithRetry(
     target,
     {
       method: 'GET',
@@ -152,6 +219,7 @@ export async function fetchPage(
         canceled: () => `${TOOL_NAME} 被取消`,
         network: (error) => `${TOOL_NAME} 连不上：${error instanceof Error ? error.message : String(error)}`,
       },
+      retry: config.retry,
     },
   )
 
@@ -175,7 +243,7 @@ export async function fetchPage(
   // 决定「点开是显示还是下载」的是 content-disposition，以前这里直接抛错，
   // 模型拿不到这个头，只能按 .jpg 后缀猜 —— 猜错了还会写成「已确认」。
   if (isMediaType(contentType)) {
-    return {
+    const media: FetchPayload = {
       url: finalUrl,
       title: '',
       text: '',
@@ -185,7 +253,12 @@ export async function fetchPage(
       inline: !/attachment/i.test(contentDisposition),
       contentDisposition,
       bytes: declared,
+      published: '',
+      author: '',
+      canonical: '',
     }
+    CACHE.set(target.href, media, cacheTtlMs)
+    return media
   }
 
   // 声明值只用来早退，省一次白下载；真正的上限在 readCapped 里按实际字节卡。
@@ -193,6 +266,8 @@ export async function fetchPage(
     throw new Error(`${TOOL_NAME} 页面太大（${Math.round(declared / 1024 / 1024)}MB），超过 4MB 上限`)
   }
 
-  const { text: raw, bytes } = await readCapped(response, HARD_LIMIT_BYTES)
-  return toPayload(finalUrl, contentType, raw, maxChars, contentDisposition, bytes)
+  const { bytes: rawBytes, size } = await readCapped(response, HARD_LIMIT_BYTES)
+  const payload = toPayload(finalUrl, contentType, decodeBody(rawBytes, contentType), maxChars, contentDisposition, size)
+  CACHE.set(target.href, payload, cacheTtlMs)
+  return payload
 }

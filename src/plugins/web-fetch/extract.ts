@@ -91,6 +91,62 @@ function breakBlocks(html: string): string {
     .replace(/<[^>]+>/g, ' ')
 }
 
+
+/**
+ * 连续 3 个以上 <a> 组成的块，多半是导航、相关推荐、标签云 —— 正文不会这样排。
+ * 但如果这串链接的总文本很长，可能是「参考资料」列表，那就留着。
+ */
+function dropLinkWalls(html: string): string {
+  return html.replace(/(?:<a\b[^>]*>[\s\S]*?<\/a>\s*){3,}/gi, (block) => {
+    const count = (block.match(/<a\b/gi) ?? []).length
+    const text = block.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+    // 导航/标签云的单项通常只有几个字；正文里的参考链接会有完整标题。
+    // 用平均值而不是总长度，免得「5 条长标题」被误判成链接墙。
+    return text.length / Math.max(1, count) < 20 ? ' ' : block
+  })
+}
+
+/**
+ * 表格按行压成「单元格 | 单元格」。
+ *
+ * 原来 breakBlocks 把每个 <td> 换成换行，三列表格会变成一行一个词，模型看不出
+ * 谁和谁同一行。嵌套表格用非贪婪匹配会被截断 —— 正文里的嵌套表极少，先不管。
+ * 单元格里先解一遍实体：这里已是纯文本，外层再解一次不会误伤（解完不含 &xxx;）。
+ */
+function formatTables(html: string): string {
+  return html.replace(/<table\b[^>]*>[\s\S]*?<\/table>/gi, (table) => {
+    const rows: string[] = []
+    for (const row of table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+      const cells: string[] = []
+      for (const cell of row[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)) {
+        const content = decodeEntities(cell[1].replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, ' '))
+          .replace(/\s+/g, ' ')
+          .trim()
+        if (content !== '') cells.push(content)
+      }
+      if (cells.length > 0) rows.push(cells.join(' | '))
+    }
+    return rows.length > 0 ? `\n${rows.join('\n')}\n` : ' '
+  })
+}
+
+/** <pre> 的内容在 tidy 里会被压掉缩进，先换成占位符，等 tidy 跑完再放回去。 */
+const PRE_MARK = '\u0000pre'
+
+function protectPre(html: string): { text: string; blocks: string[] } {
+  const blocks: string[] = []
+  const text = html.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, (_whole, inner: string) => {
+    const code = decodeEntities(inner.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ''))
+    blocks.push(code.replace(/^\n+/, '').replace(/\n+$/, ''))
+    return `${PRE_MARK}${blocks.length - 1}\u0000`
+  })
+  return { text, blocks }
+}
+
+function restorePre(text: string, blocks: readonly string[]): string {
+  return text.replace(/\u0000pre(\d+)\u0000/g, (_whole, index: string) => `\n${blocks[Number(index)] ?? ''}\n`)
+}
+
 /** 行内压缩：去掉行首尾空白、把连续空格压成一个、丢掉空行与相邻重复行。 */
 function tidy(text: string): string {
   const lines = text
@@ -109,10 +165,28 @@ function tidy(text: string): string {
  * 会退回 body 并带上一些导航，这是纯正则方案的已知代价，比引 readability 轻。
  */
 function pickRoot(html: string): string {
-  const main = /<main\b[^>]*>([\s\S]*)<\/main>/i.exec(html)?.[1]
-  if (main === undefined) return html
-  const candidate = tidy(breakBlocks(dropNoiseBlocks(main)))
-  return candidate.length >= 300 ? main : html
+  // article 用非贪婪、main 用贪婪：main 正常只有一个，article 可能多个（列表页），
+  // 取第一个足够。不做 div 的 content/article 类候选 —— 正则配不了嵌套 div，
+  // 非贪婪会在第一个 </div> 处截断，反而把正文切掉一半。
+  const candidates: string[] = []
+  for (const pattern of [
+    /<article\b[^>]*>([\s\S]*?)<\/article>/i,
+    /<main\b[^>]*>([\s\S]*)<\/main>/i,
+  ]) {
+    const found = pattern.exec(html)?.[1]
+    if (found !== undefined) candidates.push(found)
+  }
+
+  let best = ''
+  let bestLength = 0
+  for (const candidate of candidates) {
+    const length = tidy(breakBlocks(dropNoiseBlocks(candidate))).length
+    if (length > bestLength) {
+      bestLength = length
+      best = candidate
+    }
+  }
+  return bestLength >= 300 ? best : html
 }
 
 /** 这些词出现在地址或 alt 里，基本不是正文配图（导航图标、头像、广告位、二维码、相关推荐）。 */
@@ -132,6 +206,18 @@ const ICON_RELS = new Set(['icon', 'shortcut icon', 'apple-touch-icon', 'apple-t
 
 /** 一张页面最多带几张图：再多模型也不会引用，只会把上下文撑长。 */
 const MAX_IMAGES = 10
+
+/** CSS 背景图最多带几张：装饰性 url() 很多，给个独立上限免得挤占正文图。 */
+const MAX_CSS_IMAGES = 4
+
+/** CSS 里 url(...) 的取值，引号可有可无。 */
+const CSS_URL = /url\(\s*['"]?([^'")]+)['"]?\s*\)/gi
+
+/** 字体文件也会写成 url()，必须滤掉。 */
+const FONT_EXT = /\.(?:woff2?|ttf|otf|eot)(?:[?#]|$)/i
+
+/** CSS 里的装饰与追踪图（正文背景大图通常不含这些词）。 */
+const CSS_NOISE = /(pixel|1x1|spacer|blank\.|loading|placeholder|sprite|avatar|emoji)/i
 
 /** 小于这个像素宽/高的 <img> 一律当图标丢掉。 */
 const MIN_IMAGE_SIDE = 120
@@ -257,6 +343,44 @@ export function extractImages(html: string, baseUrl = ''): string[] {
 }
 
 /**
+ * 从 style 属性和 <style> 块里抽背景图。
+ *
+ * 营销页的主视觉大量用 background-image 而不是 <img>，只扫 <img> 会整页没有图。
+ * 字体文件也写成 url()，先滤后缀；data: 内联图和追踪像素一并丢掉。
+ * 每个元素/样式表按出现顺序取，最多 MAX_CSS_IMAGES 张 —— 装饰图太容易刷屏。
+ */
+function styleImages(html: string, baseUrl: string): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+
+  const add = (raw: string): void => {
+    if (out.length >= MAX_CSS_IMAGES) return
+    const value = raw.trim()
+    if (value === '' || value.startsWith('data:')) return
+    if (FONT_EXT.test(value) || /\.svg(?:[?#]|$)/i.test(value)) return
+    if (CSS_NOISE.test(value)) return
+    let absolute: string
+    try {
+      absolute = new URL(value, baseUrl === '' ? undefined : baseUrl).href
+    } catch {
+      return
+    }
+    if (!/^https?:/i.test(absolute) || seen.has(absolute)) return
+    seen.add(absolute)
+    out.push(absolute)
+  }
+
+  // style 属性的引号里可能还套着 url('...')，所以要按外层引号成对取，不能 [^"']*
+  for (const tag of html.matchAll(/<[^>]+\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi)) {
+    for (const url of (tag[1] ?? tag[2] ?? '').matchAll(CSS_URL)) add(url[1] ?? '')
+  }
+  for (const block of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    for (const url of block[1].matchAll(CSS_URL)) add(url[1] ?? '')
+  }
+  return out
+}
+
+/**
  * 从 head 的元数据里取图片地址。
  *
  * 纯 JS 渲染的站点（官网首页、SPA）服务端 HTML 的 body 里往往一个 <img> 都没有，
@@ -315,11 +439,57 @@ function mergeImages(first: readonly string[], second: readonly string[]): strin
   return merged
 }
 
+/** 页面级元数据：发布/更新时间、作者、规范地址。取不到就是空串。 */
+export interface PageMeta {
+  published: string
+  author: string
+  canonical: string
+}
+
+/** 在 meta 标签里按 key 找 content，property / name / itemprop 都认。 */
+function metaContent(html: string, keys: readonly string[]): string {
+  for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const attrs = attrsOf(tag[0])
+    const key = (attrs.get('property') ?? attrs.get('name') ?? attrs.get('itemprop') ?? '').toLowerCase()
+    if (!keys.includes(key)) continue
+    const value = (attrs.get('content') ?? '').trim()
+    if (value !== '') return value
+  }
+  return ''
+}
+
+function pageMeta(html: string): PageMeta {
+  let canonical = ''
+  for (const tag of html.matchAll(/<link\b[^>]*>/gi)) {
+    const attrs = attrsOf(tag[0])
+    if (!(attrs.get('rel') ?? '').toLowerCase().includes('canonical')) continue
+    const href = (attrs.get('href') ?? '').trim()
+    if (href !== '') {
+      canonical = href
+      break
+    }
+  }
+  const time = firstMatch(html, /<time\b[^>]*datetime=["']([^"']+)["']/i)
+  return {
+    published: metaContent(html, [
+      'article:published_time',
+      'datepublished',
+      'date',
+      'pubdate',
+      'publishdate',
+    ]) || time,
+    author: metaContent(html, ['author', 'article:author', 'og:article:author']),
+    canonical,
+  }
+}
+
 export interface ExtractResult {
   title: string
   text: string
-  /** 图片直链：正文配图在前，head 里的分享图/站点图标兜底；已绝对化、去重、滤过图标噪音 */
+  /** 图片直链：正文配图在前，CSS 背景图居中，head 里的分享图/站点图标兜底 */
   images: string[]
+  /** 发布/更新时间、作者、规范地址，供模型判断时效与来源 */
+  meta: PageMeta
 }
 
 /** 从整页 HTML 里取标题、正文与图片直链。baseUrl 用来把相对地址补全。 */
@@ -329,18 +499,22 @@ export function extractHtml(html: string, baseUrl = ''): ExtractResult {
 
   const bodyOnly = /<body\b[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1] ?? html
   const root = pickRoot(bodyOnly)
-  const text = decodeEntities(tidy(breakBlocks(dropNoiseBlocks(root))))
+  // 顺序有讲究：先删链接墙（否则表格化的导航会被当成正文），再压表格，
+  // 再把 pre 抠出来保护缩进，最后才交给 breakBlocks / tidy。
+  const cleaned = dropLinkWalls(dropNoiseBlocks(root))
+  const { text: guarded, blocks: preBlocks } = protectPre(formatTables(cleaned))
+  const text = restorePre(decodeEntities(tidy(breakBlocks(guarded))), preBlocks)
   // 正文图靠 dropNoiseBlocks 去噪（nav 整块删，logo 一并没了），head 元数据再兜一层：
   // SPA 的 body 里常常一张 <img> 都没有，但 og:image / 站点图标还在。
   const images = mergeImages(
-    extractImages(dropNoiseBlocks(root), baseUrl),
+    mergeImages(extractImages(dropNoiseBlocks(root), baseUrl), styleImages(html, baseUrl)),
     metaImages(html, baseUrl),
   )
 
-  return { title, text, images }
+  return { title, text, images, meta: pageMeta(html) }
 }
 
 /** 非 HTML 的纯文本（text/plain、json、markdown）只需要统一空白的收尾。 */
 export function extractPlain(text: string): ExtractResult {
-  return { title: '', text: tidy(text), images: [] }
+  return { title: '', text: tidy(text), images: [], meta: { published: '', author: '', canonical: '' } }
 }

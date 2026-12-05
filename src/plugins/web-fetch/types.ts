@@ -4,6 +4,7 @@
  * 和 web-search 一样，这里的形状是「模型用得上的」而不是「服务器返回的」：
  * 不发 header、不发 status、不发原始 HTML —— 模型要的是标题和正文。
  */
+import type { RetryOptions } from '../utils/index.ts'
 
 /** 一次抓取的规范输出。 */
 export interface FetchPayload {
@@ -33,6 +34,12 @@ export interface FetchPayload {
   contentDisposition: string
   /** content-length，未知就是 0 */
   bytes: number
+  /** 发布/更新时间，原样返回（ISO 8601 或站点自己的格式）；取不到就是空串 */
+  published: string
+  /** 作者，取不到就是空串 */
+  author: string
+  /** rel=canonical 声明的规范地址；和最终 URL 不同时渲染出来 */
+  canonical: string
 }
 
 /** 装配时可覆盖的默认值。 */
@@ -43,6 +50,10 @@ export interface WebFetchConfig {
   defaultMaxChars?: number
   /** 有的站点会拦默认 UA，允许装配时换一个 */
   userAgent?: string
+  /** 同 URL 的缓存时长（毫秒），默认 60 秒；0 关闭缓存 */
+  cacheTtlMs?: number
+  /** 429/5xx/网络错误的退避重试参数 */
+  retry?: RetryOptions
 }
 
 /** 一次抓取的入参（url 已由工具层校验过格式）。 */

@@ -5,6 +5,7 @@
  * 模型真正用得上的只有「标题、链接、一段摘要」。翻译发生在 client.ts，
  * 所以这里定的是我们自己的形状，改供应商不影响这两个接口。
  */
+import type { RetryOptions } from '../utils/index.ts'
 
 /** 一条搜索结果。 */
 export interface SearchHit {
@@ -28,6 +29,8 @@ export interface WebSearchConfig {
   timeoutMs?: number
   /** 模型没写 max_results 时的默认条数 */
   defaultMaxResults?: number
+  /** 429/5xx/网络错误的退避重试参数 */
+  retry?: RetryOptions
 }
 
 /** 一次检索的入参（已由工具层校验过）。 */

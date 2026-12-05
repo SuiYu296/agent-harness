@@ -1,12 +1,13 @@
 /**
  * 插件层共用的 HTTP 边角料。
  *
- * 只包所有联网插件都要做的三件事：
+ * 只包所有联网插件都要做的四件事：
  *   1. 把一次失败响应的响应体读成一句人话（各工具的报错文案自己拼）
  *   2. 把「调用方取消」和「本次请求超时」合并成一个 signal
  *   3. 发一次请求，把超时 / 被取消 / 连不上分成三类抛出来（文案由调用方给）
+ *   4. 在这层之上加退避重试（429/5xx/网络类），超时和取消不重试
  *
- * 重试、缓存、限流不在这里——那些是装配层的策略，不是 HTTP 的语义。
+ * 缓存不在这里：它是按 URL/query 的业务决策，各插件自己管。
  * 状态码怎么解释也不在这里：401 对搜索是 key 不对、对抓取是被站点拒绝，
  * 同一个数字在不同工具里含义不同，硬统一只会把文案写错。
  */
@@ -52,6 +53,13 @@ export interface RequestMessages {
   network?(error: unknown): string
 }
 
+/** 带名字的错误：重试层靠 name 判断「这类失败该不该再试」，比匹配文案可靠。 */
+function requestError(message: string, name: 'TimeoutError' | 'AbortError' | 'NetworkError'): Error {
+  const error = new Error(message)
+  error.name = name
+  return error
+}
+
 /**
  * 发一次请求。
  *
@@ -67,9 +75,101 @@ export async function sendRequest(
   try {
     return await fetch(input, { ...init, signal: combined })
   } catch (error) {
-    if (isTimeout(combined)) throw new Error(options.messages.timeout(options.timeoutMs))
-    if (combined.aborted) throw new Error(options.messages.canceled?.() ?? '请求被取消')
-    if (options.messages.network !== undefined) throw new Error(options.messages.network(error))
+    if (isTimeout(combined)) throw requestError(options.messages.timeout(options.timeoutMs), 'TimeoutError')
+    if (combined.aborted) throw requestError(options.messages.canceled?.() ?? '请求被取消', 'AbortError')
+    if (options.messages.network !== undefined) throw requestError(options.messages.network(error), 'NetworkError')
     throw error
   }
+}
+
+/** 重试预算：默认最多 3 次，退避 300ms 起、每次翻倍、封顶 3s。 */
+export interface RetryOptions {
+  /** 含首次的总尝试次数，默认 3 */
+  attempts?: number
+  /** 首次退避毫秒数，默认 300 */
+  baseDelayMs?: number
+  /** 单次退避上限毫秒数，默认 3000 */
+  maxDelayMs?: number
+}
+
+/** 这些状态码代表「等一会儿再来」，而不是请求本身有问题。 */
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 425 || status === 429 || status >= 500
+}
+
+/**
+ * 429 常带 Retry-After：秒数或 HTTP 日期。
+ * 上限压到 5 秒 —— 用户还在终端前等着，不能真按服务端的「一小时后」去睡。
+ */
+function retryAfterMs(response: Response): number | undefined {
+  const raw = response.headers.get('retry-after')
+  if (raw === null) return undefined
+  const seconds = Number(raw)
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(Math.round(seconds * 1000), 5000)
+  const at = Date.parse(raw)
+  return Number.isNaN(at) ? undefined : Math.max(0, Math.min(at - Date.now(), 5000))
+}
+
+/** 指数退避加一点抖动，避免几个请求同时醒来又同时撞上去。 */
+function backoffMs(attempt: number, baseDelayMs: number, maxDelayMs: number): number {
+  const raw = baseDelayMs * 2 ** (attempt - 1)
+  return Math.min(maxDelayMs, Math.round(raw + Math.random() * raw * 0.25))
+}
+
+/** 可被取消的等待：signal 中断时立刻返回，让下一次 sendRequest 自己抛 AbortError。 */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    function onAbort(): void {
+      clearTimeout(timer)
+      resolve()
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/**
+ * 在 sendRequest 之上加退避重试。
+ *
+ * 只重试「可能过一会儿就好」的失败：429、408、425、5xx，以及 DNS/TLS/连接重置。
+ * 超时和用户取消不重试 —— 前者再试一次大概率还是超时（白等一个 timeout），
+ * 后者是用户已经不想等了。
+ *
+ * 非 2xx 但不可重试时原样返回 Response，让上层按自己的语义解释状态码。
+ */
+export async function sendRequestWithRetry(
+  input: string | URL,
+  init: RequestInit,
+  options: {
+    timeoutMs: number
+    signal?: AbortSignal
+    messages: RequestMessages
+    retry?: RetryOptions
+  },
+): Promise<Response> {
+  const attempts = Math.max(1, options.retry?.attempts ?? 3)
+  const baseDelayMs = Math.max(50, options.retry?.baseDelayMs ?? 300)
+  const maxDelayMs = Math.max(baseDelayMs, options.retry?.maxDelayMs ?? 3000)
+  let lastError: unknown
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const response = await sendRequest(input, init, options)
+      if (!isRetryableStatus(response.status) || attempt === attempts) return response
+      // 丢掉的响应要把 body 放掉，否则这条连接一直挂着
+      if (response.body !== null) await response.body.cancel().catch(() => undefined)
+      await sleep(retryAfterMs(response) ?? backoffMs(attempt, baseDelayMs, maxDelayMs), options.signal)
+    } catch (error) {
+      lastError = error
+      const name = error instanceof Error ? error.name : ''
+      if (name === 'TimeoutError' || name === 'AbortError' || attempt === attempts) throw error
+      await sleep(backoffMs(attempt, baseDelayMs, maxDelayMs), options.signal)
+    }
+  }
+
+  throw lastError ?? new Error('请求失败')
 }

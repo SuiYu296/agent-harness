@@ -9,7 +9,7 @@
  * 不读环境变量：key 由装配层从 app/config 取好后传进来（见 createWebSearchTool），
  * 这样 plugins 层不依赖 app 层，工具可以脱离这个 TUI 单独使用。
  */
-import { clampInt, failureText, sendRequest, squash } from '../utils/index.ts'
+import { clampInt, failureText, sendRequestWithRetry, squash } from '../utils/index.ts'
 import { TOOL_NAME } from './schema.ts'
 import type { SearchHit, SearchPayload, SearchRequest, WebSearchConfig } from './types.ts'
 
@@ -84,7 +84,7 @@ export async function searchTavily(
   // 留一条明确报错，方便有人绕过装配层直接调 client。
   if (apiKey === '') throw new Error(`${TOOL_NAME} 缺少 TAVILY_API_KEY（应由装配层传入）`)
 
-  const response = await sendRequest(
+  const response = await sendRequestWithRetry(
     ENDPOINT,
     {
       method: 'POST',
@@ -107,6 +107,7 @@ export async function searchTavily(
         timeout: (ms) => `${TOOL_NAME} 超时（${ms}ms），换个短一点的查询或稍后再试`,
         canceled: () => `${TOOL_NAME} 被取消`,
       },
+      retry: config.retry,
     },
   )
 
